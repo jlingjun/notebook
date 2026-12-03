@@ -6,6 +6,9 @@
 # 独立 clone 的仓库（有自己的 .git，不进主仓库）
 mattpocock-skills/
 
+# 设计文档（本地草稿，不纳入版本控制）
+DESIGN.md
+
 # --- 依赖与构建产物 ---
 node_modules/
 dist/
