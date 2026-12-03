@@ -1,0 +1,33 @@
+# --- 本地探查 / 临时产物 ---
+.acl-report/
+.asar-extract/
+.probe/
+
+# 独立 clone 的仓库（有自己的 .git，不进主仓库）
+mattpocock-skills/
+
+# --- 依赖与构建产物 ---
+node_modules/
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# --- 日志与缓存 ---
+*.log
+.cache/
+.tmp/
+tmp/
+
+# --- 环境变量 / 密钥 ---
+.env
+.env.*
+!.env.example
+
+# --- 编辑器 / 系统 ---
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store
