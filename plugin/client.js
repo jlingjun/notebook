@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
       'panel.saveError': '保存失败',
       'entry.untitled': '未命名的会话',
       'entry.placeholder': '暂无总结',
+      'entry.inherited': '继承自父会话',
       'field.title': '标题',
       'field.status': '状态',
       'field.purpose': '目标',
@@ -73,6 +74,7 @@ window.__ModuleLoader__.load({
       'panel.saveError': 'Save failed',
       'entry.untitled': 'Untitled session',
       'entry.placeholder': 'No summary yet',
+      'entry.inherited': 'Inherited from parent',
       'field.title': 'Title',
       'field.status': 'Status',
       'field.purpose': 'Purpose',
@@ -200,7 +202,10 @@ window.__ModuleLoader__.load({
             (result) => {
               if (!alive) return
               if (result !== undefined && result !== null && result.ok === true) {
-                setState({ phase: 'ready', entry: result.value ?? null })
+                // ticket 04: get resolves to { row, inheritedFrom } — the dot
+                // shows the inherited parent's status when the session is an
+                // unwritten fork.
+                setState({ phase: 'ready', entry: result.value?.row ?? null })
               } else {
                 setState({ phase: 'error', entry: null })
               }
@@ -325,7 +330,7 @@ window.__ModuleLoader__.load({
      * Sessions that never wrote an entry collapse to the placeholder text.
      * Every row offers the owner an inline edit form (ticket 03).
      */
-    function EntryRow({ item, summary, t, face, expanded, onToggle }) {
+    function EntryRow({ item, summary, inheritedFromTitle, t, face, expanded, onToggle }) {
       const entry = item.entry
       const [editing, setEditing] = React.useState(false)
       const [saving, setSaving] = React.useState(false)
@@ -393,6 +398,21 @@ window.__ModuleLoader__.load({
               color: entry === null ? COLORS.secondary : 'inherit',
             },
           }, displayTitle),
+          // ticket 04: an inherited parent entry is marked so it reads
+          // differently from the session's own entry.
+          item.inheritedFrom != null
+            ? h('span', {
+                title: inheritedFromTitle ?? item.inheritedFrom,
+                style: {
+                  fontSize: 11,
+                  padding: '0 6px',
+                  borderRadius: 10,
+                  border: `1px solid ${COLORS.border}`,
+                  color: COLORS.secondary,
+                  flexShrink: 0,
+                },
+              }, t('entry.inherited'))
+            : null,
           entry === null
             ? h('span', { style: { fontSize: 12, color: COLORS.tertiary } }, t('entry.placeholder'))
             : h('span', { style: { fontSize: 12, color: COLORS.tertiary } }, time),
@@ -549,6 +569,13 @@ window.__ModuleLoader__.load({
               key: item.sessionId,
               item,
               summary: summaries[item.sessionId],
+              // ticket 04: name the entry source — the parent session's own
+              // title, its sidebar display title, or finally its id.
+              inheritedFromTitle: item.inheritedFrom == null
+                ? null
+                : view.items.find((candidate) => candidate.sessionId === item.inheritedFrom)?.entry?.title
+                  ?? summaries[item.inheritedFrom]?.displayTitle
+                  ?? item.inheritedFrom,
               t,
               face,
               expanded: expanded.has(item.sessionId),

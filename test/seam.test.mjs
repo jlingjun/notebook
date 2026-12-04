@@ -149,8 +149,12 @@ test('remote get returns the row, or null for a session that never wrote', async
   const service = new NotebookService(ctx, { now: fixedNow })
   await service.writeRow('s1', { purpose: 'x' }, 'agent')
 
-  assert.equal((await service.get('s1'))?.sessionId, 's1')
-  assert.equal(await service.get('s9'), null, 'null, not undefined, crosses the wire for absent entries')
+  assert.deepEqual(await service.get('s1'), { row: (await service.getRow('s1')), inheritedFrom: null })
+  assert.deepEqual(
+    await service.get('s9'),
+    { row: null, inheritedFrom: null },
+    'null, not undefined, crosses the wire for absent entries',
+  )
 })
 
 test('remote markers sit on the prototype in the v1 shape the gateway scans', () => {
@@ -248,10 +252,10 @@ test('projectView lists every workspace session in order, entries or null placeh
   await service.writeRow('s2', { title: 'Beta work' }, 'agent')
 
   const viewA = await service.projectView('alpha')
-  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: (await service.getRow('s1')) }])
+  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: (await service.getRow('s1')), inheritedFrom: null }])
 
   const viewB = await service.projectView('beta')
-  assert.deepEqual(viewB.items, [{ sessionId: 's2', entry: (await service.getRow('s2')) }],
+  assert.deepEqual(viewB.items, [{ sessionId: 's2', entry: (await service.getRow('s2')), inheritedFrom: null }],
     'each project view contains only its own sessions (动态判定)')
 })
 
@@ -278,7 +282,7 @@ test('dynamic resolution beats the cached projectId on the row', async () => {
   await ctx.table.put('s2', { ...(await service.getRow('s2')), projectId: 'alpha' })
 
   const viewA = await service.projectView('alpha')
-  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: null }],
+  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: null, inheritedFrom: null }],
     'alpha keeps only its own unwritten s1 placeholder; the moved entry does not leak back')
 
   const viewB = await service.projectView('beta')
@@ -347,6 +351,118 @@ test('tool notebook_list sorts several entries latest write first', async () => 
   assert.deepEqual(result.entries.map((entry) => entry.title), ['newer', 'older'])
 })
 
+/**
+ * Ticket-04 fork fixture: every session lives in workspace 'ws-1' at the
+ * same path; session entries may carry header.parentSession. Returns the
+ * service plus the underlying ctx for direct table inspection.
+ */
+function makeService({ sessions, cwdOf }) {
+  const byId = new Map(sessions.map((session) => [session.id, session]))
+  const ctx = fakeCtx({
+    workspaces: [{ id: 'ws-1', title: 'Repo', path: '/repo', sessionIds: sessions.map((session) => session.id) }],
+    services: {
+      sessions: { get: (id) => byId.get(id) },
+      workingDirectory: { get: cwdOf },
+    },
+  })
+  return { ctx, service: new NotebookService(ctx, { now: fixedNow }) }
+}
+
+/** [get, update, list] tool definitions bound to the service. */
+function makeTools(service) {
+  return [notebookGetTool(service), notebookUpdateTool(service), notebookListTool(service)]
+}
+
+function agentOf(sessionId) {
+  return fakeExec(sessionId).agent
+}
+
+test('unwritten fork reads the parent entry, marked as inherited', async () => {
+  const { service } = makeService({
+    sessions: [
+      { id: 's-parent', header: { cwd: '/repo' } },
+      { id: 's-fork', header: { cwd: '/repo', parentSession: 's-parent' } },
+    ],
+    cwdOf: () => '/repo',
+  })
+  await service.writeRow('s-parent', { purpose: 'parent goal', status: 'active' }, 'agent')
+
+  const resolved = await service.resolveRow('s-fork')
+  assert.equal(resolved?.row.purpose, 'parent goal')
+  assert.equal(resolved?.inheritedFrom, 's-parent')
+  // notebook_get of the fork returns the parent's content; the row's own
+  // sessionId (the parent's) is what signals the inheritance to the agent.
+  const tools = makeTools(service)
+  const fromFork = await tools[0].execute({}, { agent: agentOf('s-fork') })
+  assert.equal(fromFork.sessionId, 's-parent')
+  // No twin row was created on the read path.
+  assert.equal(await service.getRow('s-fork'), undefined)
+})
+
+test('a fork first write creates its own row and stops inheriting; the parent stays untouched', async () => {
+  const { service } = makeService({
+    sessions: [
+      { id: 's-parent', header: { cwd: '/repo' } },
+      { id: 's-fork', header: { cwd: '/repo', parentSession: 's-parent' } },
+    ],
+    cwdOf: () => '/repo',
+  })
+  await service.writeRow('s-parent', { purpose: 'parent goal' }, 'agent')
+  const tools = makeTools(service)
+  await tools[1].execute({ title: 'fork work' }, { agent: agentOf('s-fork') })
+
+  const forkRow = await service.getRow('s-fork')
+  assert.equal(forkRow.title, 'fork work')
+  // The fork write started independent: it did not copy the parent's purpose.
+  assert.equal(forkRow.purpose, '')
+  // The fork now reads its own row, not the parent's.
+  assert.deepEqual(await service.resolveRow('s-fork'), { row: forkRow, inheritedFrom: undefined })
+  // The parent entry is unpolluted by the fork's write.
+  assert.equal((await service.getRow('s-parent')).title, '')
+})
+
+test('only one level inherits: a grandchild of an unwritten middle fork sees nothing', async () => {
+  const { service } = makeService({
+    sessions: [
+      { id: 's-a', header: { cwd: '/repo' } },
+      { id: 's-b', header: { cwd: '/repo', parentSession: 's-a' } },
+      { id: 's-c', header: { cwd: '/repo', parentSession: 's-b' } },
+    ],
+    cwdOf: () => '/repo',
+  })
+  await service.writeRow('s-a', { purpose: 'grandparent goal' }, 'agent')
+
+  // s-b inherits from s-a...
+  assert.equal((await service.resolveRow('s-b'))?.row.purpose, 'grandparent goal')
+  // ...but s-c does NOT see through the unwritten s-b (multi-level is out of scope).
+  assert.equal(await service.resolveRow('s-c'), undefined)
+  const tools = makeTools(service)
+  assert.equal(await tools[0].execute({}, { agent: agentOf('s-c') }), null)
+})
+
+test('the project view marks inherited entries so the panel can distinguish them', async () => {
+  const { service } = makeService({
+    sessions: [
+      { id: 's-parent', header: { cwd: '/repo' } },
+      { id: 's-fork', header: { cwd: '/repo', parentSession: 's-parent' } },
+    ],
+    cwdOf: () => '/repo',
+  })
+  await service.writeRow('s-parent', { purpose: 'parent goal' }, 'agent')
+  const view = await service.projectView('ws-1')
+
+  const parent = view.items.find((item) => item.sessionId === 's-parent')
+  const fork = view.items.find((item) => item.sessionId === 's-fork')
+  assert.equal(parent.inheritedFrom, null)
+  assert.equal(fork.entry.sessionId, 's-parent')
+  assert.equal(fork.inheritedFrom, 's-parent')
+  // notebook_list reports own entries only — the parent once, not duplicated
+  // under the fork id.
+  const tools = makeTools(service)
+  const listed = await tools[2].execute({}, { agent: agentOf('s-fork') })
+  assert.deepEqual(listed.entries.map((entry) => entry.sessionId), ['s-parent'])
+})
+
 test('watch yields the baseline view, then a fresh snapshot after each write', async () => {
   const ctx = fakeCtx({ workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1'] }] })
   const service = new NotebookService(ctx, { now: fixedNow })
@@ -354,7 +470,7 @@ test('watch yields the baseline view, then a fresh snapshot after each write', a
   const stream = service.watch('alpha')
   const baseline = await stream.next()
   assert.equal(baseline.done, false)
-  assert.deepEqual(baseline.value.items, [{ sessionId: 's1', entry: null }])
+  assert.deepEqual(baseline.value.items, [{ sessionId: 's1', entry: null, inheritedFrom: null }])
 
   await service.writeRow('s1', { title: 'live' }, 'agent')
   const updated = await stream.next()

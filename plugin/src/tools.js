@@ -58,8 +58,9 @@ export function notebookGetTool(service) {
       render: (_args, value) => [{ type: 'text', text: value === null ? 'null' : JSON.stringify(value) }],
     },
     async execute(_args, exec) {
-      const row = await service.getRow(actorSessionIdOf(exec))
-      return row ?? null
+      // Fork inheritance (ticket 04): an unwritten fork reads its parent's
+      // entry; the row's sessionId differing from the caller's signals it.
+      return (await service.resolveRow(actorSessionIdOf(exec)))?.row ?? null
     },
   }
 }
@@ -144,7 +145,7 @@ export function notebookListTool(service) {
       }
       const view = await service.projectView(projectId)
       const entries = view.items
-        .filter((item) => item.entry !== null)
+        .filter((item) => item.entry !== null && item.inheritedFrom === null)
         .map((item) => item.entry)
         .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
       return { projectId, entries }

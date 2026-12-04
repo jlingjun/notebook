@@ -82,6 +82,38 @@ export class NotebookService {
   }
 
   /**
+   * The fork's parent session id (one level only, ADR-0002), from the live
+   * session header. Undefined when the session is not a fork or has ended.
+   */
+  parentOf(sessionId) {
+    const parent = this.ctx.get('sessions')?.get(sessionId)?.header?.parentSession
+    return typeof parent === 'string' && parent !== '' ? parent : undefined
+  }
+
+  /**
+   * Read-side fork inheritance (ticket 04, ADR-0002): a fork that never wrote
+   * its own entry resolves to its direct parent's entry instead, marked with
+   * `inheritedFrom`. One level only — a grandparent's entry is NOT visible
+   * through an unwritten middle generation. Writes never consult this: they
+   * merge onto the own row, so a fork's first write starts independent and
+   * the parent entry is never polluted.
+   * @returns { row, inheritedFrom: string | undefined } | undefined
+   */
+  async resolveRow(sessionId) {
+    const table = await this.rows()
+    const own = table.get(sessionId)
+    if (own !== undefined) return { row: own, inheritedFrom: undefined }
+    if (typeof sessionId !== 'string' || sessionId === '') {
+      throw new NotebookError('notebook/session-required', 'notebook reads require a session id')
+    }
+    const parentId = this.parentOf(sessionId)
+    if (parentId === undefined) return undefined
+    const parent = table.get(parentId)
+    if (parent === undefined) return undefined
+    return { row: parent, inheritedFrom: parentId }
+  }
+
+  /**
    * The one write path for every caller (DESIGN.md §5): merge a validated
    * patch into the actor's own entry, lazily creating it, then stamp writer
    * and time and emit `notebook/changed` after the durable write.
@@ -175,14 +207,15 @@ export class NotebookService {
     const seen = new Set()
     for (const sessionId of workspace.sessionIds) {
       seen.add(sessionId)
-      items.push({ sessionId, entry: table.get(sessionId) ?? null })
+      const resolved = await this.resolveRow(sessionId)
+      items.push({ sessionId, entry: resolved?.row ?? null, inheritedFrom: resolved?.inheritedFrom ?? null })
     }
     // Rows whose owning session is absent from the workspace account: include
     // them only when live resolution still places them in this project.
     for (const [sessionId, row] of table.entries()) {
       if (seen.has(sessionId)) continue
       if ((await this.projectOf(sessionId)) === projectId) {
-        items.push({ sessionId, entry: row })
+        items.push({ sessionId, entry: row, inheritedFrom: null })
       }
     }
     return { projectId, items }
@@ -194,12 +227,15 @@ export class NotebookService {
    * ------------------------------------------------------------------ */
 
   /**
-   * Read one entry for the panel. `null` (not undefined) crosses the wire for
-   * a session that never wrote, keeping the result JSON-shaped.
+   * Read one entry for the panel and the status dot. Fork inheritance applies
+   * (ticket 04): the result tells the caller's own row from an inherited
+   * parent row. `row: null` (not undefined) crosses the wire for a session
+   * that never wrote, keeping the result JSON-shaped.
    */
   async get(session_id, signal) {
     void signal
-    return (await this.getRow(session_id)) ?? null
+    const resolved = await this.resolveRow(session_id)
+    return { row: resolved?.row ?? null, inheritedFrom: resolved?.inheritedFrom ?? null }
   }
 
   /** Projects for the panel picker. */
