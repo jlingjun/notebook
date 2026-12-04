@@ -162,6 +162,22 @@ export class NotebookService {
     return workspace?.id ?? workspace?.workspaceId
   }
 
+  /**
+   * Orphan detection (ticket 05, Q7): an entry becomes an orphan when its
+   * owning session ceases to exist — not live in `sessions` AND no durable
+   * record in `sessionPersistence`. A live session is never an orphan; a
+   * persisted-but-ended session is not one either (archived/ended sessions
+   * keep their storage). Without a persistence service the distinction is
+   * unknowable, so the answer stays conservative: not an orphan.
+   */
+  async orphanOf(sessionId) {
+    if (this.ctx.get('sessions')?.get(sessionId) !== undefined) return false
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence === undefined) return false
+    const snapshot = await persistence.stat(sessionId).catch(() => undefined)
+    return snapshot === undefined
+  }
+
   emitChanged(row) {
     this.revision += 1
     try {
@@ -208,14 +224,23 @@ export class NotebookService {
     for (const sessionId of workspace.sessionIds) {
       seen.add(sessionId)
       const resolved = await this.resolveRow(sessionId)
-      items.push({ sessionId, entry: resolved?.row ?? null, inheritedFrom: resolved?.inheritedFrom ?? null })
+      // A session can linger in the workspace account after deletion: flag it
+      // so the panel greys the row instead of presenting a live placeholder.
+      const orphan = await this.orphanOf(sessionId)
+      items.push({ sessionId, entry: resolved?.row ?? null, inheritedFrom: resolved?.inheritedFrom ?? null, orphan })
     }
-    // Rows whose owning session is absent from the workspace account: include
-    // them only when live resolution still places them in this project.
+    // Rows whose owning session is absent from the workspace account join the
+    // view when live resolution still places them here (dynamic wins, Q8) —
+    // or, with no live resolution left, when the row is an ORPHAN (deleted
+    // session, ticket 05): its cached projectId is all that remains, and the
+    // entry stays visible, marked deleted, instead of vanishing.
     for (const [sessionId, row] of table.entries()) {
       if (seen.has(sessionId)) continue
-      if ((await this.projectOf(sessionId)) === projectId) {
-        items.push({ sessionId, entry: row, inheritedFrom: null })
+      const live = await this.projectOf(sessionId)
+      if (live === projectId) {
+        items.push({ sessionId, entry: row, inheritedFrom: null, orphan: false })
+      } else if (live === undefined && row.projectId === projectId && (await this.orphanOf(sessionId))) {
+        items.push({ sessionId, entry: row, inheritedFrom: null, orphan: true })
       }
     }
     return { projectId, items }

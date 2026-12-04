@@ -41,6 +41,7 @@ window.__ModuleLoader__.load({
       'entry.untitled': '未命名的会话',
       'entry.placeholder': '暂无总结',
       'entry.inherited': '继承自父会话',
+      'entry.orphan': '已删除',
       'field.title': '标题',
       'field.status': '状态',
       'field.purpose': '目标',
@@ -75,6 +76,7 @@ window.__ModuleLoader__.load({
       'entry.untitled': 'Untitled session',
       'entry.placeholder': 'No summary yet',
       'entry.inherited': 'Inherited from parent',
+      'entry.orphan': 'Deleted',
       'field.title': 'Title',
       'field.status': 'Status',
       'field.purpose': 'Purpose',
@@ -332,6 +334,7 @@ window.__ModuleLoader__.load({
      */
     function EntryRow({ item, summary, inheritedFromTitle, t, face, expanded, onToggle }) {
       const entry = item.entry
+      const orphan = item.orphan === true
       const [editing, setEditing] = React.useState(false)
       const [saving, setSaving] = React.useState(false)
       const [saveError, setSaveError] = React.useState(null)
@@ -384,9 +387,12 @@ window.__ModuleLoader__.load({
             textAlign: 'left',
             color: 'inherit',
             font: 'inherit',
+            // ticket 05: orphan rows (deleted sessions) read greyed-out; the
+            // entry is still readable and editable underneath.
+            opacity: orphan ? 0.55 : 1,
           },
         },
-          h(StatusDot, { status: entry?.status ?? 'idle' }),
+          h(StatusDot, { status: orphan ? 'idle' : entry?.status ?? 'idle' }),
           h('span', {
             style: {
               flex: 1,
@@ -412,6 +418,20 @@ window.__ModuleLoader__.load({
                   flexShrink: 0,
                 },
               }, t('entry.inherited'))
+            : null,
+          // ticket 05 (Q7): orphan entries — the owning session was deleted —
+          // keep their content, marked「已删除」.
+          orphan
+            ? h('span', {
+                style: {
+                  fontSize: 11,
+                  padding: '0 6px',
+                  borderRadius: 10,
+                  border: `1px solid ${COLORS.border}`,
+                  color: COLORS.tertiary,
+                  flexShrink: 0,
+                },
+              }, t('entry.orphan'))
             : null,
           entry === null
             ? h('span', { style: { fontSize: 12, color: COLORS.tertiary } }, t('entry.placeholder'))

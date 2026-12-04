@@ -252,10 +252,10 @@ test('projectView lists every workspace session in order, entries or null placeh
   await service.writeRow('s2', { title: 'Beta work' }, 'agent')
 
   const viewA = await service.projectView('alpha')
-  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: (await service.getRow('s1')), inheritedFrom: null }])
+  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: (await service.getRow('s1')), inheritedFrom: null, orphan: false }])
 
   const viewB = await service.projectView('beta')
-  assert.deepEqual(viewB.items, [{ sessionId: 's2', entry: (await service.getRow('s2')), inheritedFrom: null }],
+  assert.deepEqual(viewB.items, [{ sessionId: 's2', entry: (await service.getRow('s2')), inheritedFrom: null, orphan: false }],
     'each project view contains only its own sessions (动态判定)')
 })
 
@@ -282,7 +282,7 @@ test('dynamic resolution beats the cached projectId on the row', async () => {
   await ctx.table.put('s2', { ...(await service.getRow('s2')), projectId: 'alpha' })
 
   const viewA = await service.projectView('alpha')
-  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: null, inheritedFrom: null }],
+  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: null, inheritedFrom: null, orphan: false }],
     'alpha keeps only its own unwritten s1 placeholder; the moved entry does not leak back')
 
   const viewB = await service.projectView('beta')
@@ -377,6 +377,37 @@ function agentOf(sessionId) {
   return fakeExec(sessionId).agent
 }
 
+/**
+ * Ticket-05 orphan fixture: sessions s-live (live + persisted) and s4 start
+ * out fully present; deleteSession() removes s4 from the live store, the
+ * persistence layer and the workspace account, mimicking session deletion.
+ */
+function orphanCtx() {
+  const live = new Map([
+    ['s-live', { id: 's-live', header: { cwd: '/repo' } }],
+    ['s4', { id: 's4', header: { cwd: '/repo' } }],
+  ])
+  const persisted = new Set(['s-live', 's4'])
+  const workspace = { id: 'ws-1', title: 'Repo', path: '/repo', sessionIds: ['s-live', 's4'] }
+  const ctx = fakeCtx({
+    workspaces: [workspace],
+    services: {
+      sessions: { get: (id) => live.get(id) },
+      workingDirectory: { get: (session) => session.header.cwd },
+      sessionPersistence: {
+        stat: async (id) => (persisted.has(id) ? { header: { id } } : undefined),
+      },
+    },
+  })
+  return { ctx, live, persisted, workspace }
+}
+
+function deleteSession(fixture, sessionId) {
+  fixture.live.delete(sessionId)
+  fixture.persisted.delete(sessionId)
+  fixture.workspace.sessionIds = fixture.workspace.sessionIds.filter((id) => id !== sessionId)
+}
+
 test('unwritten fork reads the parent entry, marked as inherited', async () => {
   const { service } = makeService({
     sessions: [
@@ -463,6 +494,49 @@ test('the project view marks inherited entries so the panel can distinguish them
   assert.deepEqual(listed.entries.map((entry) => entry.sessionId), ['s-parent'])
 })
 
+test('a deleted session keeps its entry, flagged orphan in the view and the list', async () => {
+  // ticket 05 (Q7): s4 wrote an entry, then its session was deleted — gone
+  // from the live store, from persistence, and from the workspace account.
+  const fixture = orphanCtx()
+  const service = new NotebookService(fixture.ctx, { now: fixedNow })
+  await service.writeRow('s4', { title: 'gone', progress: 'finished half' }, 'agent')
+
+  deleteSession(fixture, 's4')
+
+  // The row itself is never deleted (no cascade, no notebook_delete).
+  assert.equal((await service.getRow('s4'))?.title, 'gone')
+
+  const view = await service.projectView('ws-1')
+  const orphanItem = view.items.find((item) => item.sessionId === 's4')
+  assert.equal(orphanItem?.entry?.title, 'gone', 'the orphan entry stays in the project view')
+  assert.equal(orphanItem?.orphan, true, 'flagged as deleted for the grey「已删除」treatment')
+  assert.equal(
+    view.items.find((item) => item.sessionId === 's-live')?.orphan,
+    false,
+    'live sessions are never orphans',
+  )
+
+  // notebook_list keeps orphan entries readable, carrying the deletion flag.
+  const listed = await notebookListTool(service).execute({ project_id: 'ws-1' }, fakeExec('s-live'))
+  const orphanEntry = listed.entries.find((entry) => entry.sessionId === 's4')
+  assert.equal(orphanEntry?.orphan, true)
+  assert.equal(orphanEntry?.progress, 'finished half', 'history is not lost')
+})
+
+test('an orphan entry stays editable through the UI write path (ADR-0001 consistency)', async () => {
+  const fixture = orphanCtx()
+  const service = new NotebookService(fixture.ctx, { now: fixedNow })
+  await service.writeRow('s4', { title: 'gone' }, 'agent')
+  deleteSession(fixture, 's4')
+
+  const row = await service.update('s4', { status: 'done', next: '' })
+  assert.equal(row.status, 'done')
+  assert.equal(row.updatedBy, 'user')
+  // The write did not resurrect the session; the entry stays an orphan.
+  const view = await service.projectView('ws-1')
+  assert.equal(view.items.find((item) => item.sessionId === 's4')?.orphan, true)
+})
+
 test('watch yields the baseline view, then a fresh snapshot after each write', async () => {
   const ctx = fakeCtx({ workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1'] }] })
   const service = new NotebookService(ctx, { now: fixedNow })
@@ -470,7 +544,7 @@ test('watch yields the baseline view, then a fresh snapshot after each write', a
   const stream = service.watch('alpha')
   const baseline = await stream.next()
   assert.equal(baseline.done, false)
-  assert.deepEqual(baseline.value.items, [{ sessionId: 's1', entry: null, inheritedFrom: null }])
+  assert.deepEqual(baseline.value.items, [{ sessionId: 's1', entry: null, inheritedFrom: null, orphan: false }])
 
   await service.writeRow('s1', { title: 'live' }, 'agent')
   const updated = await stream.next()
