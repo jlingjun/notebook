@@ -964,11 +964,15 @@ window.__ModuleLoader__.load({
         // The remote namespace may be absent briefly (mount in flight) or
         // permanently (mount failed): face calls degrade to a typed failure
         // so the panel can show WHY instead of a bare "read failed".
-        // Three access paths are tried because the documented property path
-        // ctx.remote.notebook does NOT resolve through the dynamic-plugin
-        // guard facade (verified in production: the namespace sat in the
-        // namespaces map while the property stayed undefined; raw cordis
-        // resolves it fine). The map handle is the path that works there.
+        // Three access paths are tried because the property path
+        // ctx.remote.notebook is gated by cordis inject: the traceable proxy
+        // resolves a dotted sub-service only when the dotted name is in the
+        // consuming fiber's inject (builtin clients do this, e.g. goal UI
+        // declares 'remote.goals'). A self-mounting plugin cannot declare its
+        // own namespace - inject is required-only, so the fiber would park
+        // waiting for the service its own $mount has not created yet. The
+        // namespaces-map handle and ctx.get both bypass inject gating and
+        // reach the same service (ADR-0005).
         const namespace = () => {
           try {
             const viaProp = ctx.remote?.notebook
