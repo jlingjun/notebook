@@ -964,47 +964,27 @@ window.__ModuleLoader__.load({
         // The remote namespace may be absent briefly (mount in flight) or
         // permanently (mount failed): face calls degrade to a typed failure
         // so the panel can show WHY instead of a bare "read failed".
-        // Three access paths are tried because the property mechanism behind
-        // ctx.remote.notebook has proven unreliable through the dynamic-guard
-        // proxy even after the namespace appears in the namespaces map; the
-        // map handle and the direct service lookup reach the same service.
-        // TEMPORARY DIAGNOSTIC: log which access path wins (once per path)
-        // so we know which d369c64 mechanism actually fixed the panel.
-        const resolvedPaths = new Set()
-        const notePath = (path) => {
-          if (resolvedPaths.has(path)) return
-          resolvedPaths.add(path)
-          try {
-            console.info('[project-notebook] namespace resolved via ' + path)
-          } catch {
-            // Console is best-effort only.
-          }
-        }
+        // Three access paths are tried because the documented property path
+        // ctx.remote.notebook does NOT resolve through the dynamic-plugin
+        // guard facade (verified in production: the namespace sat in the
+        // namespaces map while the property stayed undefined; raw cordis
+        // resolves it fine). The map handle is the path that works there.
         const namespace = () => {
           try {
             const viaProp = ctx.remote?.notebook
-            if (typeof viaProp === 'object' && viaProp !== null) {
-              notePath('prop')
-              return viaProp
-            }
+            if (typeof viaProp === 'object' && viaProp !== null) return viaProp
           } catch {
             // Fall through to the map handle.
           }
           try {
             const viaMap = ctx.remote?.namespaces?.get?.('notebook')?.service
-            if (typeof viaMap === 'object' && viaMap !== null) {
-              notePath('map')
-              return viaMap
-            }
+            if (typeof viaMap === 'object' && viaMap !== null) return viaMap
           } catch {
             // Fall through to the direct service lookup.
           }
           try {
             const viaGet = ctx.get?.('remote.notebook')
-            if (typeof viaGet === 'object' && viaGet !== null) {
-              notePath('get')
-              return viaGet
-            }
+            if (typeof viaGet === 'object' && viaGet !== null) return viaGet
           } catch {
             // All paths failed.
           }
@@ -1013,76 +993,18 @@ window.__ModuleLoader__.load({
         // Captured $mount failure, surfaced through face failures so the
         // panel shows the real reason instead of a bare "namespace missing".
         let mountError
-        // TEMPORARY DIAGNOSTIC: snapshot the remote service's mount state so
-        // the panel error detail shows exactly which link is broken.
-        const gatherRemoteDiag = async () => {
-          const parts = []
-          try {
-            const remote = ctx.remote
-            parts.push('remote:' + typeof remote)
-            try {
-              parts.push('ns:[' + [...(remote?.namespaces?.keys?.() ?? [])].join('|') + ']')
-            } catch {
-              parts.push('ns:?')
-            }
-            try {
-              parts.push('viaProp:' + typeof remote?.notebook)
-            } catch {
-              parts.push('viaProp:throw')
-            }
-            try {
-              parts.push('viaMap:' + typeof remote?.namespaces?.get?.('notebook')?.service)
-            } catch {
-              parts.push('viaMap:throw')
-            }
-            try {
-              parts.push('viaGet:' + typeof ctx.get?.('remote.notebook'))
-            } catch {
-              parts.push('viaGet:throw')
-            }
-            try {
-              parts.push('registered:' + String(ctx.typert?.remotes?.has?.('notebook/get')))
-            } catch {
-              parts.push('registered:?')
-            }
-            try {
-              parts.push(
-                await Promise.race([
-                  Promise.resolve(remote?.mutations).then(
-                    () => 'chain:ok',
-                    () => 'chain:rejected',
-                  ),
-                  new Promise((resolve) => setTimeout(() => resolve('chain:STUCK'), 400)),
-                ]),
-              )
-            } catch {
-              parts.push('chain:?')
-            }
-          } catch (error) {
-            parts.push('diag-failed:' + String(error))
-          }
-          return parts.join(' ')
-        }
-        const missingNamespace = async () => {
-          const diag = await gatherRemoteDiag()
-          try {
-            console.warn('[project-notebook] namespace missing; remote state:', diag, mountError ?? '')
-          } catch {
-            // Console is best-effort only.
-          }
-          return {
-            ok: false,
-            error: mountError
-              ? {
-                  code: 'notebook/mount-failed',
-                  message: String(mountError?.stack ?? mountError).slice(0, 300) + ' [' + diag + ']',
-                }
-              : {
-                  code: 'notebook/namespace-missing',
-                  message: 'remote.notebook namespace is not mounted [' + diag + ']',
-                },
-          }
-        }
+        const missingNamespace = () => ({
+          ok: false,
+          error: mountError
+            ? {
+                code: 'notebook/mount-failed',
+                message: String(mountError?.stack ?? mountError).slice(0, 300),
+              }
+            : {
+                code: 'notebook/namespace-missing',
+                message: 'remote.notebook namespace is not mounted yet',
+              },
+        })
 
         // A narrow face keeps components independent from the raw context and
         // names exactly which host capabilities this plugin uses.
@@ -1129,52 +1051,6 @@ window.__ModuleLoader__.load({
 
         ctx.effect(async () => {
           try {
-            // TEMPORARY DIAGNOSTIC: trace the mount pipeline internals so the
-            // browser console shows the exact await that never settles.
-            const remote = ctx.remote
-            for (const name of ['mountContribution', 'installNamespace', 'createNamespace']) {
-              const original = remote?.[name]
-              if (typeof original === 'function' && !original.__notebookTraced) {
-                const traced = function (...args) {
-                  let argLabel = '?'
-                  try {
-                    argLabel =
-                      name === 'mountContribution'
-                        ? String(args[0]?.package)
-                        : typeof args[0] === 'string'
-                          ? args[0]
-                          : '?'
-                    console.log('[project-notebook] trace enter', name, argLabel)
-                  } catch {}
-                  const result = original.apply(this, args)
-                  if (result instanceof Promise) {
-                    result.then(
-                      () => {
-                        try {
-                          console.log('[project-notebook] trace exit', name, argLabel)
-                        } catch {}
-                      },
-                      (error) => {
-                        try {
-                          console.log('[project-notebook] trace throw', name, argLabel, String(error))
-                        } catch {}
-                      },
-                    )
-                  } else {
-                    try {
-                      console.log('[project-notebook] trace exit-sync', name, argLabel)
-                    } catch {}
-                  }
-                  return result
-                }
-                traced.__notebookTraced = true
-                try {
-                  remote[name] = traced
-                } catch {
-                  // Tracing is best-effort; never break the mount over it.
-                }
-              }
-            }
             const unmount = await ctx.remote.$mount(NOTEBOOK_REMOTE)
             mountError = undefined
             return () => { if (typeof unmount === 'function') void unmount() }

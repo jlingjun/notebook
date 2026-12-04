@@ -9,4 +9,4 @@ DESIGN.md 原方案是宿主侧 `NotebookService extends TypertRemoteService`，
 - 对运行中的 DSH 版本零依赖漂移风险：不 pin 任何 `@deepseek-ai/*` 版本，升级宿主不会破坏安装。
 - 代价是失去了 `defineTool`/zod 的参数校验与类型推导，校验逻辑（`validatePatch`、手写 JSON Schema）要自己维护；输出 schema 只能用 `dsh-tools` JSON Schema 子集（不支持 `type` 数组、`oneOf` 单分支）。
 - 参数名是远程协议的一部分：gateway 按 `Function.prototype.toString` 解析形参名（须为互不重复的纯标识符，末位 `signal` 表示取消信号），重命名参数即破坏线协议。
-- 客户端同样手写 remote contribution（普通对象，`codec: {mode: 'strict'}` 占位），经 `ctx.remote.$mount` 注册 `remote.notebook` 命名空间——浏览器模块表里除 `react` 外没有可靠可用的包。
+- 客户端同样手写 remote contribution，经 `ctx.remote.$mount` 注册 `remote.notebook` 命名空间。后续修正（见 ADR-0005）：codec 不能是 `{mode: 'strict'}` 纯占位——`validateInvocation` 要求 `typeSymbol` 与 `create`，浏览器模块表的种子模块 `zod` 可用且必须用它。
