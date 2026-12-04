@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 
 import { NotebookError, emptyRow, parseRow, validatePatch } from '../plugin/src/model.js'
 import { NOTEBOOK_DOMAIN_SPEC, NotebookService } from '../plugin/src/service.js'
-import { notebookGetTool, notebookUpdateTool } from '../plugin/src/tools.js'
+import { notebookGetTool, notebookListTool, notebookUpdateTool } from '../plugin/src/tools.js'
 
 /** Minimal in-memory stand-in for the storage domain table. */
 function fakeTable() {
@@ -29,14 +29,30 @@ function fakeTable() {
  * Faked Cordis context at the service boundary. `services` maps optional
  * service names ('sessions', 'workingDirectory', 'workspaceRegistry') to
  * fakes; omitted services read as unavailable, as ctx.get would report.
+ * `workspaces` is a shorthand for a registry fake: array of
+ * { id, title?, path?, sessionIds? } — list()/get()/resolveByPath() included.
  */
-function fakeCtx({ services = {}, openFails } = {}) {
+function fakeCtx({ services = {}, workspaces, openFails } = {}) {
   const emitted = []
   const table = fakeTable()
+  const allServices = { ...services }
+  if (workspaces !== undefined && allServices.workspaceRegistry === undefined) {
+    const list = workspaces.map((workspace) => ({
+      title: workspace.title ?? '',
+      path: workspace.path ?? '',
+      sessionIds: workspace.sessionIds ?? [],
+      ...workspace,
+    }))
+    allServices.workspaceRegistry = {
+      list: () => list,
+      get: (id) => list.find((workspace) => workspace.id === id),
+      resolveByPath: async (path) => list.find((workspace) => workspace.path === path),
+    }
+  }
   return {
     emitted,
     table,
-    get: (name) => services[name],
+    get: (name) => allServices[name],
     emit: (...args) => { emitted.push(args) },
     storageDomain: {
       async open(spec) {
@@ -93,7 +109,7 @@ test('writeRow merges patches and never lets a patch touch identity fields', asy
   assert.equal(await service.getRow('s2'), undefined, 'no cross-session row was created')
 })
 
-test('writeRow resolves the owning project through session �?cwd �?workspace', async () => {
+test('writeRow resolves the owning project through session →?cwd →?workspace', async () => {
   const session = { header: { cwd: 'D:/proj' } }
   const ctx = fakeCtx({
     services: {
@@ -141,8 +157,14 @@ test('remote markers sit on the prototype in the v1 shape the gateway scans', ()
   const markers = NotebookService.prototype['@deepseek-ai/dsh-typert-protocol/remote-methods']
   assert.equal(markers.version, 1)
   assert.deepEqual(
-    markers.methods.map(({ method, exportName, invocation }) => [method, exportName, invocation.kind]),
-    [['get', 'get', 'direct']],
+    markers.methods.map(({ method, exportName, invocation, mode }) => [method, exportName, invocation.kind, mode ?? null]),
+    [
+      ['get', 'get', 'direct', null],
+      ['projects', 'projects', 'direct', null],
+      ['default_project', 'default_project', 'direct', null],
+      ['view', 'view', 'direct', null],
+      ['watch', 'watch', 'direct', 'stream'],
+    ],
   )
   const service = new NotebookService(fakeCtx(), { now: fixedNow })
   assert.equal(service.typertRemote.service, service)
@@ -203,4 +225,160 @@ test('validatePatch accepts every patchable field and nothing else', () => {
   const clean = validatePatch({ title: 't', purpose: 'p', status: 'idle', progress: 'g', blockers: 'b', next: 'n' })
   assert.deepEqual(Object.keys(clean).sort(), ['blockers', 'next', 'progress', 'purpose', 'status', 'title'])
   assert.throws(() => validatePatch({ projectId: 'ws' }), /projectId/)
+})
+
+/** A workspace fake with two sessions; session s2 has a live cwd mapping. */
+function twoProjectCtx() {
+  const alpha = { id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1'] }
+  const beta = { id: 'beta', title: 'Beta', path: 'D:/beta', sessionIds: ['s2'] }
+  return fakeCtx({
+    workspaces: [alpha, beta],
+    services: {
+      sessions: { get: (id) => (id === 's2' ? { header: { cwd: 'D:/beta' } } : undefined) },
+      workingDirectory: { get: (session) => session.header?.cwd },
+    },
+  })
+}
+
+test('projectView lists every workspace session in order, entries or null placeholders', async () => {
+  const ctx = twoProjectCtx()
+  const service = new NotebookService(ctx, { now: fixedNow })
+  await service.writeRow('s1', { title: 'Alpha work' }, 'agent')
+  await service.writeRow('s2', { title: 'Beta work' }, 'agent')
+
+  const viewA = await service.projectView('alpha')
+  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: (await service.getRow('s1')) }])
+
+  const viewB = await service.projectView('beta')
+  assert.deepEqual(viewB.items, [{ sessionId: 's2', entry: (await service.getRow('s2')) }],
+    'each project view contains only its own sessions (动态判定)')
+})
+
+test('projectView keeps unwritten sessions as null placeholders', async () => {
+  const ctx = fakeCtx({ workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1', 's2'] }] })
+  const service = new NotebookService(ctx, { now: fixedNow })
+  await service.writeRow('s2', { title: 'written' }, 'agent')
+
+  const view = await service.projectView('alpha')
+  assert.deepEqual(
+    view.items.map((item) => [item.sessionId, item.entry === null]),
+    [['s1', true], ['s2', false]],
+    'workspace order is preserved; missing entries read as null',
+  )
+})
+
+test('dynamic resolution beats the cached projectId on the row', async () => {
+  const ctx = twoProjectCtx()
+  const service = new NotebookService(ctx, { now: fixedNow })
+
+  // s2 lives in beta (its cwd resolves there) but its row was written while
+  // the workspace account was stale, caching projectId 'alpha'.
+  await service.writeRow('s2', { title: 'moved' }, 'agent')
+  await ctx.table.put('s2', { ...(await service.getRow('s2')), projectId: 'alpha' })
+
+  const viewA = await service.projectView('alpha')
+  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: null }],
+    'alpha keeps only its own unwritten s1 placeholder; the moved entry does not leak back')
+
+  const viewB = await service.projectView('beta')
+  // s2 is in beta.sessionIds in this fake, so the placeholder path covers it;
+  // the union branch is exercised below by removing it from the account.
+  ctx.get('workspaceRegistry').get('beta').sessionIds = []
+  const viewB2 = await service.projectView('beta')
+  assert.deepEqual(viewB2.items.map((item) => item.sessionId), ['s2'],
+    'a row whose live session resolves to the project joins the view even when the account lags')
+})
+
+test('projectView rejects unknown or empty project ids', async () => {
+  const service = new NotebookService(twoProjectCtx(), { now: fixedNow })
+  await assert.rejects(service.projectView(''), /project id/)
+  await assert.rejects(
+    service.projectView('ghost'),
+    (error) => error instanceof NotebookError && error.code === 'notebook/project-unknown',
+  )
+})
+
+test('listProjects exposes the registry list in durable order', async () => {
+  const service = new NotebookService(twoProjectCtx(), { now: fixedNow })
+  assert.deepEqual(await service.listProjects(), [
+    { id: 'alpha', title: 'Alpha', path: 'D:/alpha' },
+    { id: 'beta', title: 'Beta', path: 'D:/beta' },
+  ])
+  const bare = new NotebookService(fakeCtx(), { now: fixedNow })
+  assert.deepEqual(await bare.listProjects(), [], 'no registry, no projects')
+})
+
+test('tool notebook_list defaults to the caller project and returns entries latest-first', async () => {
+  const ctx = twoProjectCtx()
+  let tick = 0
+  const tickingNow = () => `2026-12-03T12:00:0${tick++}.000Z`
+  const service = new NotebookService(ctx, { now: tickingNow })
+  await service.writeRow('s1', { title: 'Alpha work' }, 'agent')
+  await service.writeRow('s2', { title: 'Beta work' }, 'agent')
+  await service.writeRow('s2', { progress: 'halfway' }, 'agent')
+
+  const tool = notebookListTool(service)
+  const result = await tool.execute({}, fakeExec('s2'))
+  assert.equal(result.projectId, 'beta')
+  assert.deepEqual(result.entries.map((entry) => entry.sessionId), ['s2'],
+    'only the caller project entries, placeholders excluded')
+  assert.equal(result.entries[0].progress, 'halfway')
+
+  const cross = await tool.execute({ project_id: 'alpha' }, fakeExec('s2'))
+  assert.equal(cross.projectId, 'alpha')
+  assert.deepEqual(cross.entries.map((entry) => entry.title), ['Alpha work'])
+
+  await assert.rejects(
+    notebookListTool(service).execute({}, fakeExec('s9')),
+    (error) => error instanceof NotebookError && error.code === 'notebook/project-unknown',
+    'a caller outside any workspace gets a clear failure, not an empty list',
+  )
+})
+
+test('tool notebook_list sorts several entries latest write first', async () => {
+  const ctx = fakeCtx({ workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1', 's2'] }] })
+  let tick = 0
+  const service = new NotebookService(ctx, { now: () => `2026-12-03T12:00:0${tick++}.000Z` })
+  await service.writeRow('s1', { title: 'older' }, 'agent')
+  await service.writeRow('s2', { title: 'newer' }, 'agent')
+
+  const result = await notebookListTool(service).execute({ project_id: 'alpha' }, fakeExec('s1'))
+  assert.deepEqual(result.entries.map((entry) => entry.title), ['newer', 'older'])
+})
+
+test('watch yields the baseline view, then a fresh snapshot after each write', async () => {
+  const ctx = fakeCtx({ workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1'] }] })
+  const service = new NotebookService(ctx, { now: fixedNow })
+
+  const stream = service.watch('alpha')
+  const baseline = await stream.next()
+  assert.equal(baseline.done, false)
+  assert.deepEqual(baseline.value.items, [{ sessionId: 's1', entry: null }])
+
+  await service.writeRow('s1', { title: 'live' }, 'agent')
+  const updated = await stream.next()
+  assert.equal(updated.value.items[0].entry.title, 'live', 'the write wakes the watcher with a fresh view')
+
+  await stream.return()
+  assert.equal(service.watchers.size, 0, 'disposing the stream unregisters the watcher')
+})
+
+test('watch ends when its signal aborts', async () => {
+  const ctx = fakeCtx({ workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1'] }] })
+  const service = new NotebookService(ctx, { now: fixedNow })
+  const controller = new AbortController()
+
+  const stream = service.watch('alpha', controller.signal)
+  await stream.next()
+  controller.abort()
+  const end = await stream.next()
+  assert.equal(end.done, true)
+  assert.equal(service.watchers.size, 0)
+})
+
+test('remote default_project resolves the session project or null', async () => {
+  const ctx = twoProjectCtx()
+  const service = new NotebookService(ctx, { now: fixedNow })
+  assert.equal(await service.default_project('s2'), 'beta')
+  assert.equal(await service.default_project('s9'), null, 'ended sessions report no project')
 })

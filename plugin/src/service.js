@@ -48,6 +48,8 @@ export class NotebookService {
     // exact instance, with the service key it is provided under.
     this.typertRemote = Object.freeze({ service: this, serviceKey: 'notebook', namespace: 'notebook' })
     this.domain = undefined
+    this.watchers = new Set()
+    this.revision = 0
     this.ready = this.openDomain()
   }
 
@@ -129,11 +131,61 @@ export class NotebookService {
   }
 
   emitChanged(row) {
+    this.revision += 1
     try {
       this.ctx.emit(CHANGED_EVENT, { projectId: row.projectId === '' ? undefined : row.projectId, sessionId: row.sessionId })
     } catch (error) {
       this.ctx.logger?.warn?.('notebook/changed listener threw', error)
     }
+    // Project membership is resolved dynamically, so a single write can affect
+    // any watched project (a session can even move between projects). Wake all.
+    for (const watcher of this.watchers) watcher.wake?.()
+  }
+
+  /**
+   * Projects the picker can show, in durable registry order.
+   * @returns Array<{id, title, path}> — live workspaces from the registry.
+   */
+  async listProjects() {
+    const registry = this.ctx.get('workspaceRegistry')
+    if (registry === undefined) return []
+    return registry.list().map((workspace) => ({ id: workspace.id, title: workspace.title, path: workspace.path }))
+  }
+
+  /**
+   * Project-wide read view (ticket 02): every session of the project in
+   * workspace order, each paired with its entry or `null` (placeholder), plus
+   * stored entries whose session resolves to this project but is not (yet) in
+   * the workspace account — dynamic resolution beats the row's cached
+   * projectId (Q8, spec: 动态判定优先).
+   * @param projectId - workspace id.
+   * @returns { projectId, items: Array<{ sessionId, entry: NotebookRow | null }> }
+   */
+  async projectView(projectId) {
+    if (typeof projectId !== 'string' || projectId === '') {
+      throw new NotebookError('notebook/project-required', 'notebook views require a project id')
+    }
+    const registry = this.ctx.get('workspaceRegistry')
+    const workspace = registry?.get(projectId)
+    if (workspace === undefined) {
+      throw new NotebookError('notebook/project-unknown', `unknown project "${projectId}"`)
+    }
+    const table = await this.rows()
+    const items = []
+    const seen = new Set()
+    for (const sessionId of workspace.sessionIds) {
+      seen.add(sessionId)
+      items.push({ sessionId, entry: table.get(sessionId) ?? null })
+    }
+    // Rows whose owning session is absent from the workspace account: include
+    // them only when live resolution still places them in this project.
+    for (const [sessionId, row] of table.entries()) {
+      if (seen.has(sessionId)) continue
+      if ((await this.projectOf(sessionId)) === projectId) {
+        items.push({ sessionId, entry: row })
+      }
+    }
+    return { projectId, items }
   }
 
   /* ------------------------------------------------------------------ *
@@ -149,6 +201,61 @@ export class NotebookService {
     void signal
     return (await this.getRow(session_id)) ?? null
   }
+
+  /** Projects for the panel picker. */
+  async projects(signal) {
+    void signal
+    return this.listProjects()
+  }
+
+  /** Which project owns a session; `null` when none (ended session, no workspace). */
+  async default_project(session_id, signal) {
+    void signal
+    return (await this.projectOf(session_id)) ?? null
+  }
+
+  /** One project view snapshot for the panel. */
+  async view(project_id, signal) {
+    void signal
+    return this.projectView(project_id)
+  }
+
+  /**
+   * Live project view for the panel (stream): yields the baseline view, then a
+   * fresh snapshot after every persisted write. Replaces the client event push
+   * DESIGN.md planned — the gateway's forwarded-event allowlist is closed to
+   * plugins, while stream Remote methods are first-class. Ends when the client
+   * disposes the handle or the peer disconnects (the gateway aborts `signal`).
+   */
+  async *watch(project_id, signal) {
+    const watcher = { wake: null }
+    this.watchers.add(watcher)
+    try {
+      const aborted = signal === undefined
+        ? new Promise(() => {})
+        : new Promise((resolve) => {
+            if (signal.aborted) resolve()
+            else signal.addEventListener('abort', resolve, { once: true })
+          })
+      // Revision-gated loop: a write that lands while the consumer has not
+      // asked for the next frame still counts (the revision moved), so no
+      // change is missed between yields; bursts coalesce into one frame.
+      let seen = -1
+      while (true) {
+        if (signal?.aborted) return
+        if (seen === this.revision) {
+          const changed = new Promise((resolve) => { watcher.wake = resolve })
+          await Promise.race([changed, aborted])
+          watcher.wake = null
+          continue
+        }
+        seen = this.revision
+        yield await this.projectView(project_id)
+      }
+    } finally {
+      this.watchers.delete(watcher)
+    }
+  }
 }
 
 // Remote method markers in the hand-written equivalent of the generated
@@ -158,6 +265,10 @@ const REMOTE_METHODS = Object.freeze({
   version: 1,
   methods: [
     Object.freeze({ method: 'get', exportName: 'get', invocation: Object.freeze({ kind: 'direct' }) }),
+    Object.freeze({ method: 'projects', exportName: 'projects', invocation: Object.freeze({ kind: 'direct' }) }),
+    Object.freeze({ method: 'default_project', exportName: 'default_project', invocation: Object.freeze({ kind: 'direct' }) }),
+    Object.freeze({ method: 'view', exportName: 'view', invocation: Object.freeze({ kind: 'direct' }) }),
+    Object.freeze({ method: 'watch', exportName: 'watch', mode: 'stream', invocation: Object.freeze({ kind: 'direct' }) }),
   ],
 })
 Object.defineProperty(NotebookService.prototype, '@deepseek-ai/dsh-typert-protocol/remote-methods', {

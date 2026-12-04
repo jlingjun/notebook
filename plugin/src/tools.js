@@ -64,8 +64,7 @@ export function notebookGetTool(service) {
   }
 }
 
-export function notebookUpdateTool(service) {
-  const properties = {}
+export function notebookUpdateTool(service) {  const properties = {}
   for (const field of PATCHABLE_FIELDS) {
     properties[field] = field === 'status'
       ? { type: 'string', enum: NOTEBOOK_STATUSES, description: "Lifecycle state: 'active' while working, 'blocked' when waiting on something, 'done' when finished, 'idle' otherwise." }
@@ -95,6 +94,60 @@ export function notebookUpdateTool(service) {
       const row = await service.writeRow(actorSessionIdOf(exec), args, 'agent')
       return `Notebook entry updated (${row.updatedAt}): status=${row.status}` +
         (row.title === '' ? '' : ` title=${JSON.stringify(row.title)}`)
+    },
+  }
+}
+
+export function notebookListTool(service) {
+  return {
+    name: 'notebook_list',
+    description:
+      'List every Project Notebook entry in your project (the workspace of your current working directory), ' +
+      'latest write first. Each entry carries its session id and title so you can match a session by name. ' +
+      'Sessions that never wrote an entry are not included. Read-only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        project_id: {
+          type: 'string',
+          description: 'Workspace id to read instead of your own project. Rarely needed; omit for the default.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string' },
+          entries: {
+            type: 'array',
+            items: { type: 'object', properties: ROW_PROPERTIES, additionalProperties: false },
+          },
+        },
+        required: ['projectId', 'entries'],
+        additionalProperties: false,
+      },
+      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+    },
+    async execute(args, exec) {
+      const actor = actorSessionIdOf(exec)
+      const projectId = typeof args?.project_id === 'string' && args.project_id !== ''
+        ? args.project_id
+        : await service.projectOf(actor)
+      if (projectId === undefined) {
+        throw new NotebookError(
+          'notebook/project-unknown',
+          'this session does not belong to a workspace, so there is no project to list',
+        )
+      }
+      const view = await service.projectView(projectId)
+      const entries = view.items
+        .filter((item) => item.entry !== null)
+        .map((item) => item.entry)
+        .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+      return { projectId, entries }
     },
   }
 }

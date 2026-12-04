@@ -7,6 +7,11 @@
  * hand-written Remote contribution (see NOTEBOOK_REMOTE): the browser module
  * table has no zod factory for us, so codecs stay {mode:'strict'} placeholders
  * and results arrive undecoded.
+ *
+ * Live refresh uses the `notebook/watch` typert stream: the gateway's
+ * forwarded-event allowlist is closed to plugins, while stream Remote methods
+ * are first-class. One subscription per selected project; the host re-yields
+ * the full project view after every persisted write.
  */
 
 window.__ModuleLoader__.load({
@@ -25,9 +30,11 @@ window.__ModuleLoader__.load({
       'panel.loading': '加载中…',
       'panel.error': '读取失败',
       'panel.retry': '重试',
+      'panel.project': '项目',
+      'panel.noProjects': '当前没有可用的项目。',
       'panel.noSession': '当前没有选中的会话',
-      'panel.empty': '该会话还没有记事本条目。智能体调用 notebook_update 后会出现在这里。',
       'entry.untitled': '未命名的会话',
+      'entry.placeholder': '暂无总结',
       'field.purpose': '目标',
       'field.progress': '进展',
       'field.blockers': '阻塞',
@@ -47,11 +54,13 @@ window.__ModuleLoader__.load({
       'panel.title': 'Project notebook',
       'panel.refresh': 'Refresh',
       'panel.loading': 'Loading…',
-      'panel.error': 'Failed to load the entry',
+      'panel.error': 'Failed to load the notebook',
       'panel.retry': 'Retry',
+      'panel.project': 'Project',
+      'panel.noProjects': 'No projects available.',
       'panel.noSession': 'No session is selected',
-      'panel.empty': 'This session has no notebook entry yet. It appears once the agent calls notebook_update.',
       'entry.untitled': 'Untitled session',
+      'entry.placeholder': 'No summary yet',
       'field.purpose': 'Purpose',
       'field.progress': 'Progress',
       'field.blockers': 'Blockers',
@@ -73,12 +82,22 @@ window.__ModuleLoader__.load({
       idle: 'var(--dsw-alias-content-tertiary, #8c959f)',
     }
 
+    const COLORS = {
+      secondary: 'var(--dsw-alias-content-secondary, #57606a)',
+      tertiary: 'var(--dsw-alias-content-tertiary, #8c959f)',
+      border: 'var(--dsw-alias-border-muted, #d0d7de)',
+    }
+
     /**
      * Hand-written equivalent of the generated typert remote-client module.
      * The client gateway only needs descriptor *shape*: strict codec mode,
      * json-sourced parameters and a result without decode (raw JSON value).
+     * `watch` is a stream method: calls resolve to a stream handle whose
+     * async iteration yields project view frames.
      */
     const STRICT = Object.freeze({ mode: 'strict' })
+    const jsonParam = (name) =>
+      Object.freeze({ name, wire: name, source: 'json', codec: STRICT, strictCodec: STRICT })
     const NOTEBOOK_REMOTE = Object.freeze({
       package: '@local/project-notebook',
       descriptors: [
@@ -87,9 +106,40 @@ window.__ModuleLoader__.load({
           namespace: 'notebook',
           method: 'get',
           invocation: Object.freeze({ kind: 'direct' }),
-          parameters: [
-            Object.freeze({ name: 'session_id', wire: 'session_id', source: 'json', codec: STRICT, strictCodec: STRICT }),
-          ],
+          parameters: [jsonParam('session_id')],
+          result: Object.freeze({ mode: 'strict' }),
+        }),
+        Object.freeze({
+          id: 'notebook/projects',
+          namespace: 'notebook',
+          method: 'projects',
+          invocation: Object.freeze({ kind: 'direct' }),
+          parameters: [],
+          result: Object.freeze({ mode: 'strict' }),
+        }),
+        Object.freeze({
+          id: 'notebook/default_project',
+          namespace: 'notebook',
+          method: 'default_project',
+          invocation: Object.freeze({ kind: 'direct' }),
+          parameters: [jsonParam('session_id')],
+          result: Object.freeze({ mode: 'strict' }),
+        }),
+        Object.freeze({
+          id: 'notebook/view',
+          namespace: 'notebook',
+          method: 'view',
+          invocation: Object.freeze({ kind: 'direct' }),
+          parameters: [jsonParam('project_id')],
+          result: Object.freeze({ mode: 'strict' }),
+        }),
+        Object.freeze({
+          id: 'notebook/watch',
+          namespace: 'notebook',
+          method: 'watch',
+          mode: 'stream',
+          invocation: Object.freeze({ kind: 'direct' }),
+          parameters: [jsonParam('project_id')],
           result: Object.freeze({ mode: 'strict' }),
         }),
       ],
@@ -105,10 +155,11 @@ window.__ModuleLoader__.load({
       return undefined
     }
 
+    const selectSummaries = (state) => state?.byId
     const fallbackUseSessions = () => undefined
 
     /**
-     * Fetch one entry through the Remote namespace. Remote calls resolve to
+     * One entry fetch (the status dot). Remote calls resolve to
      * {ok, value} | {ok, error} instead of throwing, so both shapes land in
      * the same state machine. `refresh` re-runs the fetch.
      */
@@ -163,29 +214,20 @@ window.__ModuleLoader__.load({
 
     function EntryField({ label, value }) {
       if (value === '') return null
-      return h('div', { style: { marginBottom: 12 } },
+      return h('div', { style: { marginBottom: 10 } },
         h('div', {
-          style: {
-            fontSize: 12,
-            fontWeight: 600,
-            color: 'var(--dsw-alias-content-secondary, #57606a)',
-            marginBottom: 4,
-          },
+          style: { fontSize: 12, fontWeight: 600, color: COLORS.secondary, marginBottom: 4 },
         }, label),
         h('div', { style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, value),
       )
     }
 
-    function EntryView({ entry, t }) {
+    /** Expanded entry detail: meta line plus the four content fields. */
+    function EntryDetail({ entry, t }) {
       const time = entry.updatedAt === '' ? '' : new Date(entry.updatedAt).toLocaleString()
-      return h('div', null,
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
-          h(StatusDot, { status: entry.status }),
-          h('span', { style: { fontWeight: 600, fontSize: 14 } }, entry.title === '' ? t('entry.untitled') : entry.title),
-        ),
-        h('div', {
-          style: { fontSize: 12, color: 'var(--dsw-alias-content-tertiary, #8c959f)', marginBottom: 16 },
-        }, t('meta.updated', { time, by: t(`writer.${entry.updatedBy}`) })),
+      return h('div', { style: { padding: '2px 4px 12px 20px' } },
+        h('div', { style: { fontSize: 12, color: COLORS.tertiary, marginBottom: 10 } },
+          t('meta.updated', { time, by: t(`writer.${entry.updatedBy}`) })),
         h(EntryField, { label: t('field.purpose'), value: entry.purpose }),
         h(EntryField, { label: t('field.progress'), value: entry.progress }),
         h(EntryField, { label: t('field.blockers'), value: entry.blockers }),
@@ -193,41 +235,224 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Main panel: the current session's entry (ticket 01; the project-wide list lands in ticket 02). */
+    /**
+     * One project session: collapsible row with status dot, title, update meta.
+     * Sessions that never wrote an entry collapse to the placeholder text.
+     */
+    function EntryRow({ item, summary, t, expanded, onToggle }) {
+      const entry = item.entry
+      const displayTitle =
+        entry !== null && entry.title !== ''
+          ? entry.title
+          : summary !== undefined && summary.displayTitle !== ''
+            ? summary.displayTitle
+            : t('entry.untitled')
+      const time =
+        entry === null || entry.updatedAt === '' ? '' : new Date(entry.updatedAt).toLocaleString()
+      return h('div', { style: { borderBottom: `1px solid ${COLORS.border}` } },
+        h('button', {
+          type: 'button',
+          onClick: onToggle,
+          'aria-expanded': expanded,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            width: '100%',
+            padding: '10px 4px',
+            background: 'none',
+            border: 'none',
+            cursor: 'pointer',
+            textAlign: 'left',
+            color: 'inherit',
+            font: 'inherit',
+          },
+        },
+          h(StatusDot, { status: entry?.status ?? 'idle' }),
+          h('span', {
+            style: {
+              flex: 1,
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              fontWeight: entry === null ? 400 : 600,
+              color: entry === null ? COLORS.secondary : 'inherit',
+            },
+          }, displayTitle),
+          entry === null
+            ? h('span', { style: { fontSize: 12, color: COLORS.tertiary } }, t('entry.placeholder'))
+            : h('span', { style: { fontSize: 12, color: COLORS.tertiary } }, time),
+          h('span', { 'aria-hidden': true, style: { fontSize: 12, color: COLORS.tertiary } },
+            expanded ? '▾' : '▸'),
+        ),
+        expanded
+          ? entry === null
+            ? h('p', { style: { padding: '0 4px 12px 20px', margin: 0, color: COLORS.tertiary } },
+                t('entry.placeholder'))
+            : h(EntryDetail, { entry, t })
+          : null,
+      )
+    }
+
+    /**
+     * Main panel (project level): picker + the project's sessions with their
+     * entries, kept live by the notebook/watch stream.
+     */
     function NotebookPanel(props) {
       const t = props.t
+      const face = props.face
       const useSessions = props.useSessions ?? fallbackUseSessions
       const sessionId = useSessions(selectMainSession)
-      const [state, refresh] = useNotebookEntry(props.face, sessionId)
+      const summaries = useSessions(selectSummaries) ?? {}
+
+      const [tick, setTick] = React.useState(0)
+      const [projectsState, setProjectsState] = React.useState({ phase: 'loading', projects: [] })
+      const [projectId, setProjectId] = React.useState(undefined)
+      const [view, setView] = React.useState({ phase: 'loading', items: [] })
+      const [expanded, setExpanded] = React.useState(() => new Set())
+
+      // Load the project list; default the picker to the active session's
+      // workspace, falling back to the first project.
+      React.useEffect(() => {
+        let alive = true
+        setProjectsState({ phase: 'loading', projects: [] })
+        const run = async () => {
+          const result = await face.projects()
+          if (!alive) return
+          if (result === undefined || result === null || result.ok !== true) {
+            setProjectsState({ phase: 'error', projects: [] })
+            return
+          }
+          const projects = result.value ?? []
+          let chosen
+          if (sessionId !== undefined) {
+            const owned = await face.defaultProject(sessionId)
+            if (!alive) return
+            if (owned !== undefined && owned !== null && owned.ok === true && typeof owned.value === 'string') {
+              chosen = owned.value
+            }
+          }
+          if (chosen === undefined || !projects.some((project) => project.id === chosen)) {
+            chosen = projects.length === 0 ? undefined : projects[0].id
+          }
+          setProjectsState({ phase: 'ready', projects })
+          setProjectId((current) =>
+            current !== undefined && projects.some((project) => project.id === current) ? current : chosen)
+        }
+        Promise.resolve(run()).catch(() => {
+          if (alive) setProjectsState({ phase: 'error', projects: [] })
+        })
+        const disposeReset = face.onReset(() => setTick((value) => value + 1))
+        return () => {
+          alive = false
+          disposeReset()
+        }
+      }, [face, sessionId, tick])
+
+      // Subscribe to the selected project's live view.
+      React.useEffect(() => {
+        if (projectId === undefined) {
+          setView({ phase: 'none', items: [] })
+          return undefined
+        }
+        let alive = true
+        let handle
+        setView({ phase: 'loading', items: [] })
+        const run = async () => {
+          try {
+            handle = await face.watch(projectId)
+            for await (const frame of handle) {
+              if (!alive) return
+              setView({ phase: 'ready', items: frame?.items ?? [] })
+            }
+            if (alive) setView({ phase: 'error', items: [] })
+          } catch {
+            if (alive) setView({ phase: 'error', items: [] })
+          }
+        }
+        Promise.resolve(run()).catch(() => {
+          if (alive) setView({ phase: 'error', items: [] })
+        })
+        return () => {
+          alive = false
+          handle?.dispose?.()
+        }
+      }, [face, projectId, tick])
+
+      const refresh = React.useCallback(() => setTick((value) => value + 1), [])
+      const toggle = React.useCallback((id) => {
+        setExpanded((current) => {
+          const next = new Set(current)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          return next
+        })
+      }, [])
 
       let body
-      if (sessionId === undefined) {
-        body = h('p', null, t('panel.noSession'))
-      } else if (state.phase === 'loading' || state.phase === 'idle') {
+      if (projectsState.phase === 'loading') {
         body = h('p', null, t('panel.loading'))
-      } else if (state.phase === 'error') {
+      } else if (projectsState.phase === 'error') {
         body = h('div', null,
           h('p', null, t('panel.error')),
           h('button', { type: 'button', onClick: refresh }, t('panel.retry')),
         )
-      } else if (state.entry === null) {
-        body = h('p', null, t('panel.empty'))
+      } else if (projectsState.projects.length === 0) {
+        body = h('p', null, t('panel.noProjects'))
+      } else if (view.phase === 'loading' || view.phase === 'none') {
+        body = h('p', null, t('panel.loading'))
+      } else if (view.phase === 'error') {
+        body = h('div', null,
+          h('p', null, t('panel.error')),
+          h('button', { type: 'button', onClick: refresh }, t('panel.retry')),
+        )
       } else {
-        body = h(EntryView, { entry: state.entry, t })
+        body = h('div', null,
+          view.items.map((item) =>
+            h(EntryRow, {
+              key: item.sessionId,
+              item,
+              summary: summaries[item.sessionId],
+              t,
+              expanded: expanded.has(item.sessionId),
+              onToggle: () => toggle(item.sessionId),
+            })),
+        )
       }
 
       return h('div', {
         style: {
           padding: 16,
-          maxWidth: 560,
+          maxWidth: 640,
           margin: '0 auto',
           fontSize: 13,
           color: 'var(--dsw-alias-content-primary, inherit)',
         },
       },
-        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 } },
-          h('h2', { style: { margin: 0, fontSize: 16 } }, t('panel.title')),
-          h('button', { type: 'button', onClick: refresh }, t('panel.refresh')),
+        h('div', {
+          style: { display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 },
+        },
+          h('h2', { style: { margin: 0, fontSize: 16, flexShrink: 0 } }, t('panel.title')),
+          projectsState.phase === 'ready' && projectsState.projects.length > 0
+            ? h('label', {
+                style: { display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, fontSize: 12, color: COLORS.secondary },
+              },
+                t('panel.project'),
+                h('select', {
+                  value: projectId ?? '',
+                  onChange: (event) => {
+                    const value = event.target.value
+                    setProjectId(value === '' ? undefined : value)
+                  },
+                  style: { flex: 1, minWidth: 0, font: 'inherit' },
+                },
+                  projectsState.projects.map((project) =>
+                    h('option', { key: project.id, value: project.id },
+                      project.title === '' ? project.id : project.title))),
+              )
+            : null,
+          h('button', { type: 'button', onClick: refresh, style: { flexShrink: 0 } }, t('panel.refresh')),
         ),
         body,
       )
@@ -276,6 +501,10 @@ window.__ModuleLoader__.load({
         // names exactly which host capabilities this plugin uses.
         const face = {
           load: (sessionId) => ctx.remote.notebook.get(sessionId),
+          projects: () => ctx.remote.notebook.projects(),
+          defaultProject: (sessionId) => ctx.remote.notebook.default_project(sessionId),
+          view: (projectId) => ctx.remote.notebook.view(projectId),
+          watch: (projectId) => ctx.remote.notebook.watch(projectId),
           onReset: (listener) => ctx.on('connection/reset', listener),
           openPanel: () => ctx.layout.selectPanel(PANEL_ID),
         }

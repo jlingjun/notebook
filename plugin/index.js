@@ -9,7 +9,7 @@
  */
 
 import { NotebookService } from './src/service.js'
-import { notebookGetTool, notebookUpdateTool } from './src/tools.js'
+import { notebookGetTool, notebookListTool, notebookUpdateTool } from './src/tools.js'
 
 export const inject = ['storageDomain', 'tools', 'sessions']
 
@@ -23,4 +23,5 @@ export function apply(ctx) {
 
   ctx.tools.register(notebookGetTool(service))
   ctx.tools.register(notebookUpdateTool(service))
+  ctx.tools.register(notebookListTool(service))
 }

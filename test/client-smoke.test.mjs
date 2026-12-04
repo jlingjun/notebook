@@ -1,5 +1,5 @@
 /**
- * Client smoke test for Project Notebook (ticket 01).
+ * Client smoke test for Project Notebook (tickets 01–02).
  *
  * client.js targets the browser module table (window.__ModuleLoader__) and
  * React, neither of which exists under Node. This harness stubs both just
@@ -60,7 +60,13 @@ function loadClient({ load = async () => ({ ok: true, value: null }) } = {}) {
     },
     remote: {
       $mount: async (contribution) => { mounted.push(contribution); return () => {} },
-      notebook: { get: load },
+      notebook: {
+        get: load,
+        projects: async () => ({ ok: true, value: [] }),
+        default_project: async () => ({ ok: true, value: null }),
+        view: async () => ({ ok: true, value: { projectId: 'alpha', items: [] } }),
+        watch: async () => (async function* () { yield { projectId: 'alpha', items: [] } })(),
+      },
     },
     slots: {
       inject: (slot, factory) => { injected.push(slot); return factory() },
@@ -102,6 +108,10 @@ function loadClient({ load = async () => ({ ok: true, value: null }) } = {}) {
 async function smokeRender({ registrations, t }) {
   const face = {
     load: async () => ({ ok: true, value: null }),
+    projects: async () => ({ ok: true, value: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha' }] }),
+    defaultProject: async () => ({ ok: true, value: 'alpha' }),
+    view: async () => ({ ok: true, value: { projectId: 'alpha', items: [] } }),
+    watch: async () => (async function* () { yield { projectId: 'alpha', items: [] } })(),
     onReset: () => () => {},
     openPanel: () => {},
   }
@@ -133,29 +143,44 @@ test('client factory loads, applies, and registers exactly the ticket-01 slots',
   await smokeRender(env)
 })
 
-test('client mounts a hand-written notebook/get remote contribution with strict codecs', async () => {
+test('client mounts a hand-written notebook remote contribution with strict codecs', async () => {
   const env = loadClient()
   await env.entry.apply(env.ctx)
 
   assert.equal(env.mounted.length, 1)
   const contribution = env.mounted[0]
   assert.equal(contribution.package, '@local/project-notebook')
-  assert.equal(contribution.descriptors.length, 1)
-
-  const [descriptor] = contribution.descriptors
-  assert.equal(descriptor.id, 'notebook/get')
-  assert.equal(descriptor.namespace, 'notebook')
-  assert.equal(descriptor.method, 'get')
-  assert.equal(descriptor.invocation.kind, 'direct')
   assert.deepEqual(
-    descriptor.parameters.map((p) => [p.name, p.wire, p.source, p.codec.mode, p.strictCodec.mode]),
-    [['session_id', 'session_id', 'json', 'strict', 'strict']],
+    contribution.descriptors.map((d) => d.id),
+    ['notebook/get', 'notebook/projects', 'notebook/default_project', 'notebook/view', 'notebook/watch'],
+    'one descriptor per host remote method, watch as the live-refresh stream',
   )
-  assert.equal(descriptor.result.mode, 'strict')
-  assert.equal(descriptor.result.decode, undefined, 'no decode: raw JSON result reaches the panel')
+
+  const byId = new Map(contribution.descriptors.map((d) => [d.id, d]))
+  for (const [id, descriptor] of byId) {
+    assert.equal(descriptor.namespace, 'notebook', id)
+    assert.equal(descriptor.invocation.kind, 'direct', id)
+    assert.equal(descriptor.result.mode, 'strict', id)
+    assert.equal(descriptor.result.decode, undefined, `no decode: raw JSON result reaches the panel (${id})`)
+  }
+  assert.equal(byId.get('notebook/watch').mode, 'stream', 'watch is the only stream method')
+  assert.equal(byId.get('notebook/projects').parameters.length, 0, 'projects takes no json params')
+  for (const [id, param] of [
+    ['notebook/get', 'session_id'],
+    ['notebook/default_project', 'session_id'],
+    ['notebook/view', 'project_id'],
+    ['notebook/watch', 'project_id'],
+  ]) {
+    const [parameter] = byId.get(id).parameters
+    assert.deepEqual(
+      [parameter.name, parameter.wire, parameter.source, parameter.codec.mode, parameter.strictCodec.mode],
+      [param, param, 'json', 'strict', 'strict'],
+      id,
+    )
+  }
 })
 
-test('dot and panel fetch through face.load with the owner session id', async () => {
+test('the dot fetches through face.load with the owner session id', async () => {
   const calls = []
   const env = loadClient({
     load: async (sessionId) => {
