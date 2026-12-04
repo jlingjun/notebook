@@ -35,12 +35,20 @@ const ROW_PROPERTIES = {
   title: { type: 'string' },
   purpose: { type: 'string' },
   status: { type: 'string', enum: NOTEBOOK_STATUSES },
+  background: { type: 'string' },
   progress: { type: 'string' },
+  takeaway: { type: 'string' },
   blockers: { type: 'string' },
   next: { type: 'string' },
   updatedAt: { type: 'string' },
   updatedBy: { type: 'string', enum: ['agent', 'user'] },
 }
+
+// notebook_list stays browse-sized (ticket 08): `takeaway` ships in the list
+// as the one-line cross-session summary; `background` stays in notebook_get
+// where a full read is expected.
+const LIST_ROW_PROPERTIES = { ...ROW_PROPERTIES }
+delete LIST_ROW_PROPERTIES.background
 
 export function notebookGetTool(service) {
   return {
@@ -71,9 +79,11 @@ export function notebookUpdateTool(service) {  const properties = {}
       ? { type: 'string', enum: NOTEBOOK_STATUSES, description: "Lifecycle state: 'active' while working, 'blocked' when waiting on something, 'done' when finished, 'idle' otherwise." }
       : { type: 'string' }
   }
-  properties.title.description = 'Short human-readable label for this session, a few words.'
+  properties.title.description = 'Short human-readable label for this session, a few words. Update it when the conversation focus evolves.'
   properties.purpose.description = 'What this session is trying to achieve — the goal in one or two sentences.'
-  properties.progress.description = 'What has been accomplished so far; keep it current.'
+  properties.background.description = 'The rolling story of how this conversation got here. Before writing a new progress, fold the still-relevant content of the old progress into background and pass both together.'
+  properties.progress.description = 'The latest progress increment only. Older progress belongs fused into background, not kept here.'
+  properties.takeaway.description = 'Important findings or transferable conclusions of this session; update when they emerge. This is the one-line summary other sessions see in notebook_list.'
   properties.blockers.description = "What is blocking progress, if anything. Clear it by writing ''."
   properties.next.description = 'The very next step you plan to take.'
 
@@ -82,6 +92,8 @@ export function notebookUpdateTool(service) {  const properties = {}
     description:
       `Update your own Project Notebook entry, the status card the project owner watches in the Notebook panel. ` +
       `Pass only the fields you want to change: ${FIELD_LIST}. ` +
+      `Field protocol: BEFORE writing a new progress, fold the still-relevant content of the old progress into background and pass both together; progress itself holds only the latest increment. ` +
+      `If you do not remember the current entry, read it with notebook_get first. ` +
       `Write when your goal changes, when you make meaningful progress, when you get blocked, and when you finish. ` +
       `This tool always writes the entry of the session that calls it; you cannot write another session's entry.`,
     parameters: { type: 'object', properties, required: [], additionalProperties: false },
@@ -92,9 +104,22 @@ export function notebookUpdateTool(service) {  const properties = {}
     async execute(args, exec) {
       // validatePatch (inside writeRow) is the arg validation: it rejects
       // unknown keys, non-strings and bad status values with NotebookError.
-      const row = await service.writeRow(actorSessionIdOf(exec), args, 'agent')
+      const actor = actorSessionIdOf(exec)
+      const before = await service.getRow(actor)
+      const row = await service.writeRow(actor, args, 'agent')
+      // Fusion-protocol nudge (ticket 08): replacing a non-empty progress
+      // without touching background silently drops the old increment. Never
+      // block — just make the slip visible in the tool result.
+      const droppedProgress =
+        typeof args?.progress === 'string' &&
+        typeof args?.background !== 'string' &&
+        before !== undefined &&
+        before.progress !== ''
+      const reminder = droppedProgress
+        ? '\nReminder: you replaced a non-empty progress without updating background; if the old progress is still relevant, fold it into background and call notebook_update again.'
+        : ''
       return `Notebook entry updated (${row.updatedAt}): status=${row.status}` +
-        (row.title === '' ? '' : ` title=${JSON.stringify(row.title)}`)
+        (row.title === '' ? '' : ` title=${JSON.stringify(row.title)}`) + reminder
     },
   }
 }
@@ -128,7 +153,7 @@ export function notebookListTool(service) {
             items: {
               type: 'object',
               properties: {
-                ...ROW_PROPERTIES,
+                ...LIST_ROW_PROPERTIES,
                 // ticket 05: entries of deleted sessions stay readable,
                 // flagged so the agent knows the owning session is gone.
                 orphan: { type: 'boolean' },
@@ -158,7 +183,11 @@ export function notebookListTool(service) {
       const view = await service.projectView(projectId)
       const entries = view.items
         .filter((item) => item.entry !== null && item.inheritedFrom === null)
-        .map((item) => ({ ...item.entry, orphan: item.orphan === true, archived: item.archived === true }))
+        .map((item) => {
+          // ticket 08: list stays browse-sized — background is a notebook_get read.
+          const { background: _background, ...entry } = item.entry
+          return { ...entry, orphan: item.orphan === true, archived: item.archived === true }
+        })
         .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
       return { projectId, entries }
     },

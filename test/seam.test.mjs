@@ -88,7 +88,9 @@ test('writeRow creates the actor entry lazily with defaults and stamps writer an
     title: '',
     purpose: 'Ship the feature',
     status: 'active',
+    background: '',
     progress: '',
+    takeaway: '',
     blockers: '',
     next: '',
     updatedAt: NOW,
@@ -232,8 +234,8 @@ test('parseRow fills defaults for legacy or partial records and rejects garbage'
 })
 
 test('validatePatch accepts every patchable field and nothing else', () => {
-  const clean = validatePatch({ title: 't', purpose: 'p', status: 'idle', progress: 'g', blockers: 'b', next: 'n' })
-  assert.deepEqual(Object.keys(clean).sort(), ['blockers', 'next', 'progress', 'purpose', 'status', 'title'])
+  const clean = validatePatch({ title: 't', purpose: 'p', status: 'idle', background: 'bg', progress: 'g', takeaway: 'tk', blockers: 'b', next: 'n' })
+  assert.deepEqual(Object.keys(clean).sort(), ['background', 'blockers', 'next', 'progress', 'purpose', 'status', 'takeaway', 'title'])
   assert.throws(() => validatePatch({ projectId: 'ws' }), /projectId/)
 })
 
@@ -354,6 +356,55 @@ test('tool notebook_list sorts several entries latest write first', async () => 
 
   const result = await notebookListTool(service).execute({ project_id: 'alpha' }, fakeExec('s1'))
   assert.deepEqual(result.entries.map((entry) => entry.title), ['newer', 'older'])
+})
+
+test('background and takeaway round-trip through update and get (ticket 08)', async () => {
+  const service = new NotebookService(fakeCtx(), { now: fixedNow })
+  const update = notebookUpdateTool(service)
+  const get = notebookGetTool(service)
+
+  await update.execute(
+    { background: 'started from ticket 01', progress: 'storage done', takeaway: 'cordis inject is required-only' },
+    fakeExec('s1'),
+  )
+  const row = await get.execute({}, fakeExec('s1'))
+  assert.equal(row.background, 'started from ticket 01')
+  assert.equal(row.progress, 'storage done')
+  assert.equal(row.takeaway, 'cordis inject is required-only')
+})
+
+test('legacy rows parse with empty background and takeaway (ticket 08)', () => {
+  const parsed = parseRow({ sessionId: 's1', progress: 'old' })
+  assert.equal(parsed.background, '')
+  assert.equal(parsed.takeaway, '')
+  assert.equal(parsed.progress, 'old')
+})
+
+test('replacing a non-empty progress without background appends a fusion reminder (ticket 08)', async () => {
+  const service = new NotebookService(fakeCtx(), { now: fixedNow })
+  const update = notebookUpdateTool(service)
+
+  const first = await update.execute({ progress: 'v1' }, fakeExec('s1'))
+  assert.ok(!first.includes('Reminder'), 'first write stays quiet — nothing was replaced')
+
+  const fused = await update.execute({ background: 'v1 folded in', progress: 'v2' }, fakeExec('s1'))
+  assert.ok(!fused.includes('Reminder'), 'no reminder when background travels with the new progress')
+
+  const dropped = await update.execute({ progress: 'v3' }, fakeExec('s1'))
+  assert.match(dropped, /Reminder:.*background/s, 'replacing a non-empty progress without background must nag')
+
+  const untouched = await update.execute({ status: 'done' }, fakeExec('s1'))
+  assert.ok(!untouched.includes('Reminder'), 'updates that leave progress alone stay quiet')
+})
+
+test('notebook_list carries takeaway but keeps background in notebook_get (ticket 08)', async () => {
+  const ctx = fakeCtx({ workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1'] }] })
+  const service = new NotebookService(ctx, { now: fixedNow })
+  await service.writeRow('s1', { background: 'long story', takeaway: 'one liner' }, 'agent')
+
+  const list = await notebookListTool(service).execute({ project_id: 'alpha' }, fakeExec('s1'))
+  assert.equal(list.entries[0].takeaway, 'one liner')
+  assert.equal('background' in list.entries[0], false, 'background stays out of the browse-sized list')
 })
 
 /**

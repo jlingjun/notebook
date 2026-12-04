@@ -15,8 +15,12 @@ export const NOTEBOOK_STATUSES = ['active', 'blocked', 'done', 'idle']
 
 export const WRITERS = ['agent', 'user']
 
-/** Fields a patch may touch. `sessionId`/`updatedAt`/`updatedBy` are service-owned. */
-export const PATCHABLE_FIELDS = ['title', 'purpose', 'status', 'progress', 'blockers', 'next']
+/**
+ * Fields a patch may touch. `sessionId`/`updatedAt`/`updatedBy` are service-owned.
+ * Order matters: `background` precedes `progress` so the parameter list itself
+ * teaches the fusion protocol (fold old progress into background first).
+ */
+export const PATCHABLE_FIELDS = ['title', 'purpose', 'status', 'background', 'progress', 'takeaway', 'blockers', 'next']
 
 /** Stable machine-readable failure for callers across the Remote/tool boundary. */
 export class NotebookError extends Error {
@@ -34,7 +38,9 @@ export function emptyRow(sessionId, projectId, updatedBy, updatedAt) {
     title: '',
     purpose: '',
     status: 'idle',
+    background: '',
     progress: '',
+    takeaway: '',
     blockers: '',
     next: '',
     updatedAt,
@@ -120,7 +126,9 @@ export function parseRow(value) {
     title: text('title'),
     purpose: text('purpose'),
     status,
+    background: text('background'),
     progress: text('progress'),
+    takeaway: text('takeaway'),
     blockers: text('blockers'),
     next: text('next'),
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : '',

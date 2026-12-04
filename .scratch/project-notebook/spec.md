@@ -54,7 +54,10 @@ Status: ready-for-agent
 
 - `sessionId`（唯一键）、`projectId`（写入时的缓存，**不作权威**，见 Q8）
 - `title`（**标题**，默认回退到会话标题）
-- `purpose`、`progress`、`blockers`、`next`（自由文本；`context` 并入 `progress`，`files` 不单设，路径写进 `progress`/`next`）
+- `purpose`、`background`、`progress`、`takeaway`、`blockers`、`next`（自由文本；`context` 并入 `background`/`progress`，`files` 不单设，路径写进 `progress`/`next`）
+  - `background`：来龙去脉的滚动摘要——写新 `progress` 前由 agent 把旧 `progress` 的有效内容融合进来（ticket 08 协议）
+  - `progress`：只写最新进展增量
+  - `takeaway`：本 session 的重要发现/可迁移结论；`notebook_list` 的跨 session 单行摘要（`background` 不进 list）
 - `status`：枚举 `active | blocked | done | idle`，默认 `active`
 - `updatedAt`（epoch ms）、`updatedBy`（**写者**：`agent | user`）
 
@@ -86,7 +89,7 @@ Status: ready-for-agent
 |---|---|---|---|
 | `notebook_list` | 列出本**项目**全部**条目** | `project?`（缺省=调用方所在项目） | 只读 |
 | `notebook_get` | 读某条**条目** | `session_id?`（缺省=自己） | 只读 |
-| `notebook_update` | 更新**自己**的**条目** | `purpose? progress? status? blockers? next? title?` | 仅自己 |
+| `notebook_update` | 更新**自己**的**条目** | `purpose? background? progress? takeaway? status? blockers? next? title?` | 仅自己 |
 
 - 无 `readOnly` 标志（tool 契约里不存在）；只读靠语义+命名+服务层强制。
 - 用 `defineTool` 定义、`ctx.tools.register` 注册，自动进入 system-prompt 装配。命名遵循 shipped 的 snake_case 领域前缀惯例。
