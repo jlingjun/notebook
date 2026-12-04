@@ -894,18 +894,61 @@ window.__ModuleLoader__.load({
         // Captured $mount failure, surfaced through face failures so the
         // panel shows the real reason instead of a bare "namespace missing".
         let mountError
-        const missingNamespace = () => ({
-          ok: false,
-          error: mountError
-            ? {
-                code: 'notebook/mount-failed',
-                message: String(mountError?.stack ?? mountError).slice(0, 500),
-              }
-            : {
-                code: 'notebook/namespace-missing',
-                message: 'remote.notebook namespace is not mounted (mount still in flight — click retry)',
-              },
-        })
+        // TEMPORARY DIAGNOSTIC: snapshot the remote service's mount state so
+        // the panel error detail shows exactly which link is broken.
+        const gatherRemoteDiag = async () => {
+          const parts = []
+          try {
+            const remote = ctx.remote
+            parts.push('remote:' + typeof remote)
+            try {
+              parts.push('ns:[' + [...(remote?.namespaces?.keys?.() ?? [])].join('|') + ']')
+            } catch {
+              parts.push('ns:?')
+            }
+            try {
+              parts.push('registered:' + String(ctx.typert?.remotes?.has?.('notebook/get')))
+            } catch {
+              parts.push('registered:?')
+            }
+            try {
+              parts.push(
+                await Promise.race([
+                  Promise.resolve(remote?.mutations).then(
+                    () => 'chain:ok',
+                    () => 'chain:rejected',
+                  ),
+                  new Promise((resolve) => setTimeout(() => resolve('chain:STUCK'), 400)),
+                ]),
+              )
+            } catch {
+              parts.push('chain:?')
+            }
+          } catch (error) {
+            parts.push('diag-failed:' + String(error))
+          }
+          return parts.join(' ')
+        }
+        const missingNamespace = async () => {
+          const diag = await gatherRemoteDiag()
+          try {
+            console.warn('[project-notebook] namespace missing; remote state:', diag, mountError ?? '')
+          } catch {
+            // Console is best-effort only.
+          }
+          return {
+            ok: false,
+            error: mountError
+              ? {
+                  code: 'notebook/mount-failed',
+                  message: String(mountError?.stack ?? mountError).slice(0, 300) + ' [' + diag + ']',
+                }
+              : {
+                  code: 'notebook/namespace-missing',
+                  message: 'remote.notebook namespace is not mounted [' + diag + ']',
+                },
+          }
+        }
 
         // A narrow face keeps components independent from the raw context and
         // names exactly which host capabilities this plugin uses.
@@ -917,7 +960,13 @@ window.__ModuleLoader__.load({
           update: (sessionId, patch) => namespace()?.update(sessionId, patch) ?? missingNamespace(),
           watch: (projectId) => {
             const handle = namespace()?.watch(projectId)
-            return handle === undefined ? Promise.reject(missingNamespace().error) : handle
+            return handle === undefined
+              ? Promise.reject(
+                  new Error(
+                    mountError ? String(mountError) : 'remote.notebook namespace is not mounted',
+                  ),
+                )
+              : handle
           },
           onReset: (listener) => ctx.on('connection/reset', listener),
           openPanel: () => ctx.layout.selectPanel(PANEL_ID),
