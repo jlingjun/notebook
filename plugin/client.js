@@ -625,7 +625,7 @@ window.__ModuleLoader__.load({
           if (!alive) return
           if (result === undefined || result === null || result.ok !== true) {
             setProjectsState({ phase: 'error', projects: [], detail: describeError(result?.error) })
-            if (result?.error?.code === 'notebook/namespace-missing' && autoRetries.current < 5) {
+            if (result?.error?.code === 'notebook/namespace-missing' && autoRetries.current < 20) {
               autoRetries.current += 1
               retryTimer = setTimeout(() => {
                 if (alive) setTick((value) => value + 1)
@@ -884,12 +884,30 @@ window.__ModuleLoader__.load({
         // The remote namespace may be absent briefly (mount in flight) or
         // permanently (mount failed): face calls degrade to a typed failure
         // so the panel can show WHY instead of a bare "read failed".
+        // Three access paths are tried because the property mechanism behind
+        // ctx.remote.notebook has proven unreliable through the dynamic-guard
+        // proxy even after the namespace appears in the namespaces map; the
+        // map handle and the direct service lookup reach the same service.
         const namespace = () => {
           try {
-            return ctx.remote.notebook ?? undefined
+            const viaProp = ctx.remote?.notebook
+            if (typeof viaProp === 'object' && viaProp !== null) return viaProp
           } catch {
-            return undefined
+            // Fall through to the map handle.
           }
+          try {
+            const viaMap = ctx.remote?.namespaces?.get?.('notebook')?.service
+            if (typeof viaMap === 'object' && viaMap !== null) return viaMap
+          } catch {
+            // Fall through to the direct service lookup.
+          }
+          try {
+            const viaGet = ctx.get?.('remote.notebook')
+            if (typeof viaGet === 'object' && viaGet !== null) return viaGet
+          } catch {
+            // All paths failed.
+          }
+          return undefined
         }
         // Captured $mount failure, surfaced through face failures so the
         // panel shows the real reason instead of a bare "namespace missing".
@@ -905,6 +923,21 @@ window.__ModuleLoader__.load({
               parts.push('ns:[' + [...(remote?.namespaces?.keys?.() ?? [])].join('|') + ']')
             } catch {
               parts.push('ns:?')
+            }
+            try {
+              parts.push('viaProp:' + typeof remote?.notebook)
+            } catch {
+              parts.push('viaProp:throw')
+            }
+            try {
+              parts.push('viaMap:' + typeof remote?.namespaces?.get?.('notebook')?.service)
+            } catch {
+              parts.push('viaMap:throw')
+            }
+            try {
+              parts.push('viaGet:' + typeof ctx.get?.('remote.notebook'))
+            } catch {
+              parts.push('viaGet:throw')
             }
             try {
               parts.push('registered:' + String(ctx.typert?.remotes?.has?.('notebook/get')))
@@ -990,26 +1023,33 @@ window.__ModuleLoader__.load({
               const original = remote?.[name]
               if (typeof original === 'function' && !original.__notebookTraced) {
                 const traced = function (...args) {
+                  let argLabel = '?'
                   try {
-                    console.log('[project-notebook] trace enter', name)
+                    argLabel =
+                      name === 'mountContribution'
+                        ? String(args[0]?.package)
+                        : typeof args[0] === 'string'
+                          ? args[0]
+                          : '?'
+                    console.log('[project-notebook] trace enter', name, argLabel)
                   } catch {}
                   const result = original.apply(this, args)
                   if (result instanceof Promise) {
                     result.then(
                       () => {
                         try {
-                          console.log('[project-notebook] trace exit', name)
+                          console.log('[project-notebook] trace exit', name, argLabel)
                         } catch {}
                       },
                       (error) => {
                         try {
-                          console.log('[project-notebook] trace throw', name, String(error))
+                          console.log('[project-notebook] trace throw', name, argLabel, String(error))
                         } catch {}
                       },
                     )
                   } else {
                     try {
-                      console.log('[project-notebook] trace exit-sync', name)
+                      console.log('[project-notebook] trace exit-sync', name, argLabel)
                     } catch {}
                   }
                   return result
