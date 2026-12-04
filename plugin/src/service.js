@@ -221,6 +221,22 @@ export class NotebookService {
   }
 
   /**
+   * UI write path (ticket 03): the project owner edits any entry. The patch
+   * carries ONLY form fields — identity fields (sessionId, projectId,
+   * updatedAt, updatedBy) are absent by construction, and validatePatch
+   * rejects them if a client forges them anyway. The host stamps
+   * updatedBy 'user' itself; a `by` parameter does not exist here, so a
+   * client cannot impersonate the agent writer. Returns the stored row.
+   */
+  async update(session_id, patch, signal) {
+    void signal
+    if (typeof session_id !== 'string' || session_id === '') {
+      throw new NotebookError('notebook/session-required', 'update requires the owning session id')
+    }
+    return this.writeRow(session_id, patch, 'user')
+  }
+
+  /**
    * Live project view for the panel (stream): yields the baseline view, then a
    * fresh snapshot after every persisted write. Replaces the client event push
    * DESIGN.md planned — the gateway's forwarded-event allowlist is closed to
@@ -268,6 +284,7 @@ const REMOTE_METHODS = Object.freeze({
     Object.freeze({ method: 'projects', exportName: 'projects', invocation: Object.freeze({ kind: 'direct' }) }),
     Object.freeze({ method: 'default_project', exportName: 'default_project', invocation: Object.freeze({ kind: 'direct' }) }),
     Object.freeze({ method: 'view', exportName: 'view', invocation: Object.freeze({ kind: 'direct' }) }),
+    Object.freeze({ method: 'update', exportName: 'update', invocation: Object.freeze({ kind: 'direct' }) }),
     Object.freeze({ method: 'watch', exportName: 'watch', mode: 'stream', invocation: Object.freeze({ kind: 'direct' }) }),
   ],
 })

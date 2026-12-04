@@ -163,6 +163,7 @@ test('remote markers sit on the prototype in the v1 shape the gateway scans', ()
       ['projects', 'projects', 'direct', null],
       ['default_project', 'default_project', 'direct', null],
       ['view', 'view', 'direct', null],
+      ['update', 'update', 'direct', null],
       ['watch', 'watch', 'direct', 'stream'],
     ],
   )
@@ -381,4 +382,56 @@ test('remote default_project resolves the session project or null', async () => 
   const service = new NotebookService(ctx, { now: fixedNow })
   assert.equal(await service.default_project('s2'), 'beta')
   assert.equal(await service.default_project('s9'), null, 'ended sessions report no project')
+})
+
+test('remote update (UI write path) stamps user and keeps entry ownership', async () => {
+  const ctx = twoProjectCtx()
+  const service = new NotebookService(ctx, { now: fixedNow })
+  await service.writeRow('s1', { title: 'agent wrote this', purpose: 'original' }, 'agent')
+
+  const row = await service.update('s1', { purpose: 'human override', status: 'done' })
+  assert.equal(row.updatedBy, 'user', 'the UI path stamps the human writer')
+  assert.equal(row.sessionId, 's1', 'ownership never moves: the entry still belongs to s1')
+  assert.equal(row.title, 'agent wrote this', 'untouched fields survive the human edit')
+  assert.equal(row.status, 'done')
+  assert.equal(row.updatedAt, NOW)
+
+  // The placeholder path: the owner can write the first entry for a session
+  // that never wrote one (「写一条」).
+  const created = await service.update('s2', { purpose: 'written by the owner' })
+  assert.equal(created.sessionId, 's2')
+  assert.equal(created.updatedBy, 'user')
+  assert.equal(created.projectId, 'beta', 'project resolves dynamically even on the UI path')
+})
+
+test('remote update rejects forged identity fields and malformed patches', async () => {
+  const service = new NotebookService(fakeCtx(), { now: fixedNow })
+
+  for (const forged of [
+    { updatedBy: 'agent' },   // impersonating the agent writer
+    { sessionId: 's9' },      // redirecting the write to another session
+    { projectId: 'alpha' },   // overriding the resolved project
+    { updatedAt: NOW },       // faking the timestamp
+    { status: 'running' },    // outside the enum
+    { purpose: 42 },          // non-string field
+  ]) {
+    await assert.rejects(
+      service.update('s1', forged),
+      (error) => error instanceof NotebookError && error.code === 'notebook/invalid-patch',
+      `forged patch rejected: ${JSON.stringify(forged)}`,
+    )
+  }
+  await assert.rejects(service.update('', { purpose: 'x' }), /session id/)
+  assert.equal(await service.getRow('s1'), undefined, 'no forged write landed')
+})
+
+test('the owning agent reads human edits back through notebook_get', async () => {
+  const ctx = fakeCtx()
+  const service = new NotebookService(ctx, { now: fixedNow })
+  await service.update('s1', { purpose: 'human override', next: 'verify with the owner' })
+
+  const read = await notebookGetTool(service).execute({}, fakeExec('s1'))
+  assert.equal(read.purpose, 'human override')
+  assert.equal(read.next, 'verify with the owner')
+  assert.equal(read.updatedBy, 'user', 'the agent sees the entry was human-written')
 })

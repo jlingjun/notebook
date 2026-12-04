@@ -33,8 +33,15 @@ window.__ModuleLoader__.load({
       'panel.project': '项目',
       'panel.noProjects': '当前没有可用的项目。',
       'panel.noSession': '当前没有选中的会话',
+      'action.edit': '编辑',
+      'action.write': '写一条',
+      'action.save': '保存',
+      'action.cancel': '取消',
+      'panel.saveError': '保存失败',
       'entry.untitled': '未命名的会话',
       'entry.placeholder': '暂无总结',
+      'field.title': '标题',
+      'field.status': '状态',
       'field.purpose': '目标',
       'field.progress': '进展',
       'field.blockers': '阻塞',
@@ -59,8 +66,15 @@ window.__ModuleLoader__.load({
       'panel.project': 'Project',
       'panel.noProjects': 'No projects available.',
       'panel.noSession': 'No session is selected',
+      'action.edit': 'Edit',
+      'action.write': 'Write one',
+      'action.save': 'Save',
+      'action.cancel': 'Cancel',
+      'panel.saveError': 'Save failed',
       'entry.untitled': 'Untitled session',
       'entry.placeholder': 'No summary yet',
+      'field.title': 'Title',
+      'field.status': 'Status',
       'field.purpose': 'Purpose',
       'field.progress': 'Progress',
       'field.blockers': 'Blockers',
@@ -131,6 +145,14 @@ window.__ModuleLoader__.load({
           method: 'view',
           invocation: Object.freeze({ kind: 'direct' }),
           parameters: [jsonParam('project_id')],
+          result: Object.freeze({ mode: 'strict' }),
+        }),
+        Object.freeze({
+          id: 'notebook/update',
+          namespace: 'notebook',
+          method: 'update',
+          invocation: Object.freeze({ kind: 'direct' }),
+          parameters: [jsonParam('session_id'), jsonParam('patch')],
           result: Object.freeze({ mode: 'strict' }),
         }),
         Object.freeze({
@@ -235,12 +257,79 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const FORM_FIELDS = [
+      ['title', 'input'],
+      ['purpose', 'textarea'],
+      ['progress', 'textarea'],
+      ['blockers', 'textarea'],
+      ['next', 'textarea'],
+    ]
+
+    const EDITABLE_FIELD_KEYS = {
+      title: 'field.title',
+      purpose: 'field.purpose',
+      progress: 'field.progress',
+      blockers: 'field.blockers',
+      next: 'field.next',
+    }
+
+    /**
+     * Inline edit form (ticket 03): the project owner edits any entry. Saves
+     * every field (including '' to clear); the host re-validates the patch
+     * and stamps updatedBy 'user' itself.
+     */
+    function EntryForm({ initial, t, onSave, onCancel, saving, error }) {
+      const [fields, setFields] = React.useState(initial)
+      const set = (key) => (event) => setFields({ ...fields, [key]: event.target.value })
+      const inputStyle = {
+        width: '100%',
+        boxSizing: 'border-box',
+        font: 'inherit',
+        fontSize: 13,
+        padding: '4px 6px',
+        border: `1px solid ${COLORS.border}`,
+        borderRadius: 6,
+        background: 'var(--dsw-alias-bg-primary, transparent)',
+        color: 'inherit',
+      }
+      return h('div', { style: { padding: '2px 4px 12px 20px' } },
+        h('div', { style: { marginBottom: 10 } },
+          h('div', { style: { fontSize: 12, fontWeight: 600, color: COLORS.secondary, marginBottom: 4 } },
+            t('field.status')),
+          h('select', { value: fields.status, onChange: set('status'), style: { ...inputStyle, width: 'auto' } },
+            ['active', 'blocked', 'done', 'idle'].map((status) =>
+              h('option', { key: status, value: status }, t(`status.${status}`))),
+          ),
+        ),
+        FORM_FIELDS.map(([key, kind]) =>
+          h('div', { key, style: { marginBottom: 10 } },
+            h('div', { style: { fontSize: 12, fontWeight: 600, color: COLORS.secondary, marginBottom: 4 } },
+              t(EDITABLE_FIELD_KEYS[key])),
+            kind === 'input'
+              ? h('input', { type: 'text', value: fields[key], onChange: set(key), style: inputStyle })
+              : h('textarea', { value: fields[key], onChange: set(key), rows: 2, style: { ...inputStyle, resize: 'vertical' } }),
+          )),
+        error === null
+          ? null
+          : h('p', { style: { color: STATUS_COLORS.blocked, margin: '0 0 8px' } },
+              `${t('panel.saveError')}: ${error}`),
+        h('div', { style: { display: 'flex', gap: 8 } },
+          h('button', { type: 'button', disabled: saving, onClick: () => onSave(fields) }, t('action.save')),
+          h('button', { type: 'button', disabled: saving, onClick: onCancel }, t('action.cancel')),
+        ),
+      )
+    }
+
     /**
      * One project session: collapsible row with status dot, title, update meta.
      * Sessions that never wrote an entry collapse to the placeholder text.
+     * Every row offers the owner an inline edit form (ticket 03).
      */
-    function EntryRow({ item, summary, t, expanded, onToggle }) {
+    function EntryRow({ item, summary, t, face, expanded, onToggle }) {
       const entry = item.entry
+      const [editing, setEditing] = React.useState(false)
+      const [saving, setSaving] = React.useState(false)
+      const [saveError, setSaveError] = React.useState(null)
       const displayTitle =
         entry !== null && entry.title !== ''
           ? entry.title
@@ -249,10 +338,34 @@ window.__ModuleLoader__.load({
             : t('entry.untitled')
       const time =
         entry === null || entry.updatedAt === '' ? '' : new Date(entry.updatedAt).toLocaleString()
+
+      const startEdit = (event) => {
+        event.stopPropagation()
+        setSaveError(null)
+        setEditing(true)
+        onToggle(true)
+      }
+      const save = async (fields) => {
+        setSaving(true)
+        setSaveError(null)
+        try {
+          const result = await face.update(item.sessionId, fields)
+          if (result !== undefined && result !== null && result.ok === true) {
+            setEditing(false)
+          } else {
+            setSaveError(result?.error?.message ?? String(result?.error ?? 'unknown'))
+          }
+        } catch (error) {
+          setSaveError(error?.message ?? String(error))
+        } finally {
+          setSaving(false)
+        }
+      }
+
       return h('div', { style: { borderBottom: `1px solid ${COLORS.border}` } },
         h('button', {
           type: 'button',
-          onClick: onToggle,
+          onClick: () => onToggle(),
           'aria-expanded': expanded,
           style: {
             display: 'flex',
@@ -287,10 +400,31 @@ window.__ModuleLoader__.load({
             expanded ? '▾' : '▸'),
         ),
         expanded
-          ? entry === null
-            ? h('p', { style: { padding: '0 4px 12px 20px', margin: 0, color: COLORS.tertiary } },
-                t('entry.placeholder'))
-            : h(EntryDetail, { entry, t })
+          ? editing
+            ? h(EntryForm, {
+                initial: {
+                  title: entry?.title ?? '',
+                  status: entry?.status ?? 'idle',
+                  purpose: entry?.purpose ?? '',
+                  progress: entry?.progress ?? '',
+                  blockers: entry?.blockers ?? '',
+                  next: entry?.next ?? '',
+                },
+                t,
+                saving,
+                error: saveError,
+                onSave: save,
+                onCancel: () => setEditing(false),
+              })
+            : h('div', null,
+                entry === null
+                  ? h('p', { style: { padding: '0 4px 0 20px', margin: '0 0 8px', color: COLORS.tertiary } },
+                      t('entry.placeholder'))
+                  : h(EntryDetail, { entry, t }),
+                h('div', { style: { padding: '0 4px 12px 20px' } },
+                  h('button', { type: 'button', onClick: startEdit },
+                    entry === null ? t('action.write') : t('action.edit'))),
+              )
           : null,
       )
     }
@@ -381,10 +515,11 @@ window.__ModuleLoader__.load({
       }, [face, projectId, tick])
 
       const refresh = React.useCallback(() => setTick((value) => value + 1), [])
-      const toggle = React.useCallback((id) => {
+      const toggle = React.useCallback((id, forceOpen) => {
         setExpanded((current) => {
           const next = new Set(current)
-          if (next.has(id)) next.delete(id)
+          if (forceOpen === true) next.add(id)
+          else if (next.has(id)) next.delete(id)
           else next.add(id)
           return next
         })
@@ -415,8 +550,9 @@ window.__ModuleLoader__.load({
               item,
               summary: summaries[item.sessionId],
               t,
+              face,
               expanded: expanded.has(item.sessionId),
-              onToggle: () => toggle(item.sessionId),
+              onToggle: (forceOpen) => toggle(item.sessionId, forceOpen),
             })),
         )
       }
@@ -504,6 +640,7 @@ window.__ModuleLoader__.load({
           projects: () => ctx.remote.notebook.projects(),
           defaultProject: (sessionId) => ctx.remote.notebook.default_project(sessionId),
           view: (projectId) => ctx.remote.notebook.view(projectId),
+          update: (sessionId, patch) => ctx.remote.notebook.update(sessionId, patch),
           watch: (projectId) => ctx.remote.notebook.watch(projectId),
           onReset: (listener) => ctx.on('connection/reset', listener),
           openPanel: () => ctx.layout.selectPanel(PANEL_ID),

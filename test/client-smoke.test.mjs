@@ -65,6 +65,7 @@ function loadClient({ load = async () => ({ ok: true, value: null }) } = {}) {
         projects: async () => ({ ok: true, value: [] }),
         default_project: async () => ({ ok: true, value: null }),
         view: async () => ({ ok: true, value: { projectId: 'alpha', items: [] } }),
+        update: async () => ({ ok: true, value: null }),
         watch: async () => (async function* () { yield { projectId: 'alpha', items: [] } })(),
       },
     },
@@ -111,6 +112,7 @@ async function smokeRender({ registrations, t }) {
     projects: async () => ({ ok: true, value: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha' }] }),
     defaultProject: async () => ({ ok: true, value: 'alpha' }),
     view: async () => ({ ok: true, value: { projectId: 'alpha', items: [] } }),
+    update: async () => ({ ok: true, value: { sessionId: 's1' } }),
     watch: async () => (async function* () { yield { projectId: 'alpha', items: [] } })(),
     onReset: () => () => {},
     openPanel: () => {},
@@ -152,7 +154,7 @@ test('client mounts a hand-written notebook remote contribution with strict code
   assert.equal(contribution.package, '@local/project-notebook')
   assert.deepEqual(
     contribution.descriptors.map((d) => d.id),
-    ['notebook/get', 'notebook/projects', 'notebook/default_project', 'notebook/view', 'notebook/watch'],
+    ['notebook/get', 'notebook/projects', 'notebook/default_project', 'notebook/view', 'notebook/update', 'notebook/watch'],
     'one descriptor per host remote method, watch as the live-refresh stream',
   )
 
@@ -165,6 +167,11 @@ test('client mounts a hand-written notebook remote contribution with strict code
   }
   assert.equal(byId.get('notebook/watch').mode, 'stream', 'watch is the only stream method')
   assert.equal(byId.get('notebook/projects').parameters.length, 0, 'projects takes no json params')
+  assert.deepEqual(
+    byId.get('notebook/update').parameters.map((p) => [p.name, p.wire, p.source]),
+    [['session_id', 'session_id', 'json'], ['patch', 'patch', 'json']],
+    'update carries the owning session id plus a raw patch; no writer field exists to forge',
+  )
   for (const [id, param] of [
     ['notebook/get', 'session_id'],
     ['notebook/default_project', 'session_id'],
