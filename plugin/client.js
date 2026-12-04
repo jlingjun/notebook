@@ -4,9 +4,10 @@
  * Loaded through window.__ModuleLoader__ (dsh-client-modules), so the factory
  * stays side-effect-free and every registration happens inside apply, bound
  * to the plugin's lifecycle. Talks to the host `notebook` service through a
- * hand-written Remote contribution (see NOTEBOOK_REMOTE): the browser module
- * table has no zod factory for us, so codecs stay {mode:'strict'} placeholders
- * and results arrive undecoded.
+ * hand-written Remote contribution (see NOTEBOOK_REMOTE): descriptors satisfy
+ * the typert registry's validateInvocation (service key, strict codecs with
+ * typeSymbol + create) and the client gateway's shape checks; results carry
+ * no decode, so values arrive as raw JSON.
  *
  * Live refresh uses the `notebook/watch` typert stream: the gateway's
  * forwarded-event allowlist is closed to plugins, while stream Remote methods
@@ -18,6 +19,7 @@ window.__ModuleLoader__.load({
   id: '@local/project-notebook',
   factory(require) {
     const React = require('react')
+    const { z } = require('zod')
     const h = React.createElement
 
     const NS = 'project-notebook'
@@ -192,66 +194,37 @@ window.__ModuleLoader__.load({
 
     /**
      * Hand-written equivalent of the generated typert remote-client module.
-     * The client gateway only needs descriptor *shape*: strict codec mode,
-     * json-sourced parameters and a result without decode (raw JSON value).
-     * `watch` is a stream method: calls resolve to a stream handle whose
-     * async iteration yields project view frames.
+     * Both consumers are satisfied: the client gateway checks codec.mode is
+     * 'strict' and skips decoding when result.decode is absent (raw JSON),
+     * while typert.remotes.register runs validateInvocation, which requires a
+     * service key and strict codecs carrying typeSymbol + create. `watch` is
+     * a stream method: calls resolve to a stream handle whose async iteration
+     * yields project view frames.
      */
-    const STRICT = Object.freeze({ mode: 'strict' })
-    const jsonParam = (name) =>
-      Object.freeze({ name, wire: name, source: 'json', codec: STRICT, strictCodec: STRICT })
+    const STRING_CODEC = Object.freeze({ mode: 'strict', typeSymbol: 'string', create: () => z.string() })
+    const UNKNOWN_CODEC = Object.freeze({ mode: 'strict', typeSymbol: 'unknown', create: () => z.unknown() })
+    const jsonParam = (name, codec = STRING_CODEC) =>
+      Object.freeze({ name, wire: name, source: 'json', codec, strictCodec: codec })
+    const descriptor = (method, parameters, extra) =>
+      Object.freeze({
+        id: `notebook/${method}`,
+        service: 'notebook',
+        namespace: 'notebook',
+        method,
+        invocation: Object.freeze({ kind: 'direct' }),
+        parameters,
+        result: UNKNOWN_CODEC,
+        ...extra,
+      })
     const NOTEBOOK_REMOTE = Object.freeze({
       package: '@local/project-notebook',
       descriptors: [
-        Object.freeze({
-          id: 'notebook/get',
-          namespace: 'notebook',
-          method: 'get',
-          invocation: Object.freeze({ kind: 'direct' }),
-          parameters: [jsonParam('session_id')],
-          result: Object.freeze({ mode: 'strict' }),
-        }),
-        Object.freeze({
-          id: 'notebook/projects',
-          namespace: 'notebook',
-          method: 'projects',
-          invocation: Object.freeze({ kind: 'direct' }),
-          parameters: [],
-          result: Object.freeze({ mode: 'strict' }),
-        }),
-        Object.freeze({
-          id: 'notebook/default_project',
-          namespace: 'notebook',
-          method: 'default_project',
-          invocation: Object.freeze({ kind: 'direct' }),
-          parameters: [jsonParam('session_id')],
-          result: Object.freeze({ mode: 'strict' }),
-        }),
-        Object.freeze({
-          id: 'notebook/view',
-          namespace: 'notebook',
-          method: 'view',
-          invocation: Object.freeze({ kind: 'direct' }),
-          parameters: [jsonParam('project_id')],
-          result: Object.freeze({ mode: 'strict' }),
-        }),
-        Object.freeze({
-          id: 'notebook/update',
-          namespace: 'notebook',
-          method: 'update',
-          invocation: Object.freeze({ kind: 'direct' }),
-          parameters: [jsonParam('session_id'), jsonParam('patch')],
-          result: Object.freeze({ mode: 'strict' }),
-        }),
-        Object.freeze({
-          id: 'notebook/watch',
-          namespace: 'notebook',
-          method: 'watch',
-          mode: 'stream',
-          invocation: Object.freeze({ kind: 'direct' }),
-          parameters: [jsonParam('project_id')],
-          result: Object.freeze({ mode: 'strict' }),
-        }),
+        descriptor('get', [jsonParam('session_id')]),
+        descriptor('projects', []),
+        descriptor('default_project', [jsonParam('session_id')]),
+        descriptor('view', [jsonParam('project_id')]),
+        descriptor('update', [jsonParam('session_id'), jsonParam('patch', UNKNOWN_CODEC)]),
+        descriptor('watch', [jsonParam('project_id')], { mode: 'stream' }),
       ],
     })
 
@@ -879,34 +852,43 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'project-notebook: locale')
         const t = ctx.locale.bind(NS)
 
+        // The remote namespace may be absent briefly (mount in flight) or
+        // permanently (mount failed): face calls degrade to `undefined`,
+        // which every component already maps into its loading/error state.
+        const namespace = () => {
+          try {
+            return ctx.remote.notebook ?? undefined
+          } catch {
+            return undefined
+          }
+        }
+
         // A narrow face keeps components independent from the raw context and
         // names exactly which host capabilities this plugin uses.
         const face = {
-          load: (sessionId) => ctx.remote.notebook.get(sessionId),
-          projects: () => ctx.remote.notebook.projects(),
-          defaultProject: (sessionId) => ctx.remote.notebook.default_project(sessionId),
-          view: (projectId) => ctx.remote.notebook.view(projectId),
-          update: (sessionId, patch) => ctx.remote.notebook.update(sessionId, patch),
-          watch: (projectId) => ctx.remote.notebook.watch(projectId),
+          load: (sessionId) => namespace()?.get(sessionId),
+          projects: () => namespace()?.projects(),
+          defaultProject: (sessionId) => namespace()?.default_project(sessionId),
+          view: (projectId) => namespace()?.view(projectId),
+          update: (sessionId, patch) => namespace()?.update(sessionId, patch),
+          watch: (projectId) => namespace()?.watch(projectId),
           onReset: (listener) => ctx.on('connection/reset', listener),
           openPanel: () => ctx.layout.selectPanel(PANEL_ID),
         }
 
+        // Slots register synchronously: the panel icon must never depend on
+        // the remote mount succeeding (a $mount failure once hid the icon).
+        ctx.slots.inject('main', () =>
+          ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS, inject: () => ({ face }) }, NotebookPanel))
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 40, locale: NS, label: () => t('panel') }, NotebookIcon))
+        ctx.slots.inject('sidebar.session.row.leading', () =>
+          ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'notebook-dot', order: 10, locale: NS, inject: () => ({ face }) }, NotebookDot))
+
         ctx.effect(async () => {
           const unmount = await ctx.remote.$mount(NOTEBOOK_REMOTE)
-          const disposers = [
-            ctx.slots.inject('main', () =>
-              ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS, inject: () => ({ face }) }, NotebookPanel)),
-            ctx.slots.inject('sidebar.panellist', () =>
-              ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 40, locale: NS, label: () => t('panel') }, NotebookIcon)),
-            ctx.slots.inject('sidebar.session.row.leading', () =>
-              ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'notebook-dot', order: 10, locale: NS, inject: () => ({ face }) }, NotebookDot)),
-          ]
-          return () => {
-            for (const dispose of disposers) dispose()
-            if (typeof unmount === 'function') unmount()
-          }
-        }, 'project-notebook: remote namespace and slots')
+          return () => { if (typeof unmount === 'function') void unmount() }
+        }, 'project-notebook: remote namespace')
       },
     }
   },

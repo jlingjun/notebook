@@ -90,8 +90,9 @@ function loadClient({ load = async () => ({ ok: true, value: null }) } = {}) {
     load({ id, factory }) {
       assert.equal(id, '@local/project-notebook')
       captured = factory((specifier) => {
-        assert.equal(specifier, 'react', 'client.js requires only the module-table react')
-        return fakeReact()
+        if (specifier === 'react') return fakeReact()
+        if (specifier === 'zod') return { z: { string: () => ({}), unknown: () => ({}) } }
+        throw new Error(`unexpected require('${specifier}') — only module-table modules allowed`)
       })
     },
   }
@@ -184,6 +185,40 @@ test('client mounts a hand-written notebook remote contribution with strict code
       [param, param, 'json', 'strict', 'strict'],
       id,
     )
+  }
+})
+
+test('the contribution satisfies the typert registry validateInvocation contract', async () => {
+  // Mirror of @deepseek-ai/dsh-typert-registry validateInvocation: this is
+  // what typert.remotes.register enforces inside ctx.remote.$mount. A
+  // descriptor failing here once threw during the mount effect and hid every
+  // slot registration behind it (no sidebar icon).
+  const env = loadClient()
+  await env.entry.apply(env.ctx)
+  const [contribution] = env.mounted
+
+  const wireName = /^[A-Za-z0-9_$.-]+$/
+  const seen = new Set()
+  for (const descriptor of contribution.descriptors) {
+    assert.equal(typeof descriptor.id, 'string', descriptor.method)
+    assert.ok(descriptor.id.length > 0, descriptor.id)
+    assert.equal(descriptor.service, 'notebook', `${descriptor.id}: registry needs the service key`)
+    assert.ok(wireName.test(descriptor.namespace), descriptor.namespace)
+    assert.ok(wireName.test(descriptor.method), descriptor.method)
+    const key = `${descriptor.namespace}:${descriptor.method}`
+    assert.ok(!seen.has(key), `duplicate ${key}`)
+    seen.add(key)
+    for (const codec of [descriptor.codec, descriptor.result, ...(descriptor.parameters ?? []).flatMap((p) => [p.codec, p.strictCodec])]) {
+      if (codec === undefined) continue
+      if (codec.mode === 'src-json') continue
+      assert.ok(typeof codec.typeSymbol === 'string' && codec.typeSymbol.length > 0, `${descriptor.id}: typeSymbol required`)
+      assert.equal(typeof codec.create, 'function', `${descriptor.id}: codec.create factory required`)
+    }
+    for (const parameter of descriptor.parameters ?? []) {
+      assert.ok(wireName.test(parameter.name), parameter.name)
+      assert.ok(['json', 'lookup', 'handle', 'feedback'].includes(parameter.source), parameter.name)
+    }
+    if (descriptor.mode !== undefined) assert.equal(descriptor.mode, 'stream', descriptor.id)
   }
 })
 
