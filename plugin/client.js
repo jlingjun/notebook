@@ -612,17 +612,28 @@ window.__ModuleLoader__.load({
       const [expanded, setExpanded] = React.useState(() => new Set())
 
       // Load the project list; default the picker to the active session's
-      // workspace, falling back to the first project.
+      // workspace, falling back to the first project. A namespace that is
+      // still mounting (no captured mount failure) retried a few times on
+      // its own; a real mount failure surfaces immediately.
+      const autoRetries = React.useRef(0)
       React.useEffect(() => {
         let alive = true
+        let retryTimer
         setProjectsState({ phase: 'loading', projects: [] })
         const run = async () => {
           const result = await face.projects()
           if (!alive) return
           if (result === undefined || result === null || result.ok !== true) {
             setProjectsState({ phase: 'error', projects: [], detail: describeError(result?.error) })
+            if (result?.error?.code === 'notebook/namespace-missing' && autoRetries.current < 5) {
+              autoRetries.current += 1
+              retryTimer = setTimeout(() => {
+                if (alive) setTick((value) => value + 1)
+              }, 1000)
+            }
             return
           }
+          autoRetries.current = 0
           const projects = result.value ?? []
           let chosen
           if (sessionId !== undefined) {
@@ -645,6 +656,7 @@ window.__ModuleLoader__.load({
         const disposeReset = face.onReset(() => setTick((value) => value + 1))
         return () => {
           alive = false
+          if (retryTimer !== undefined) clearTimeout(retryTimer)
           disposeReset()
         }
       }, [face, sessionId, tick])
@@ -879,9 +891,20 @@ window.__ModuleLoader__.load({
             return undefined
           }
         }
+        // Captured $mount failure, surfaced through face failures so the
+        // panel shows the real reason instead of a bare "namespace missing".
+        let mountError
         const missingNamespace = () => ({
           ok: false,
-          error: { code: 'notebook/namespace-missing', message: 'remote.notebook namespace is not mounted' },
+          error: mountError
+            ? {
+                code: 'notebook/mount-failed',
+                message: String(mountError?.stack ?? mountError).slice(0, 500),
+              }
+            : {
+                code: 'notebook/namespace-missing',
+                message: 'remote.notebook namespace is not mounted (mount still in flight — click retry)',
+              },
         })
 
         // A narrow face keeps components independent from the raw context and
@@ -910,8 +933,19 @@ window.__ModuleLoader__.load({
           ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'notebook-dot', order: 10, locale: NS, inject: () => ({ face }) }, NotebookDot))
 
         ctx.effect(async () => {
-          const unmount = await ctx.remote.$mount(NOTEBOOK_REMOTE)
-          return () => { if (typeof unmount === 'function') void unmount() }
+          try {
+            const unmount = await ctx.remote.$mount(NOTEBOOK_REMOTE)
+            mountError = undefined
+            return () => { if (typeof unmount === 'function') void unmount() }
+          } catch (error) {
+            mountError = error
+            try {
+              console.error('[project-notebook] remote $mount failed', error)
+            } catch {
+              // Console is best-effort only.
+            }
+            return undefined
+          }
         }, 'project-notebook: remote namespace')
       },
     }

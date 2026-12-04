@@ -24,6 +24,7 @@ function fakeReact() {
     useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
     useEffect: (fn) => { fn() },
     useCallback: (fn) => fn,
+    useRef: (initial) => ({ current: initial }),
   }
 }
 
