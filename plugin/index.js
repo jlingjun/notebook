@@ -1,0 +1,26 @@
+/**
+ * Project Notebook — host plugin entry.
+ *
+ * Provides the `notebook` service (see src/service.js) and registers the
+ * agent tools `notebook_get` / `notebook_update`. Zero bare imports: a
+ * locally linked bundle resolves imports from its real path outside the
+ * profile, so every contract object is hand-built. The client half lives in
+ * client.js and talks to the service through the `notebook` Remote namespace.
+ */
+
+import { NotebookService } from './src/service.js'
+import { notebookGetTool, notebookUpdateTool } from './src/tools.js'
+
+export const inject = ['storageDomain', 'tools', 'sessions']
+
+export function apply(ctx) {
+  const service = new NotebookService(ctx)
+
+  ctx.effect(() => ctx.reflect.provide('notebook', service), 'notebook: provide service')
+  ctx.effect(() => async () => {
+    await service.close()
+  }, 'notebook: close storage domain')
+
+  ctx.tools.register(notebookGetTool(service))
+  ctx.tools.register(notebookUpdateTool(service))
+}
