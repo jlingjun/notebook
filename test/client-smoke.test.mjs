@@ -121,7 +121,15 @@ async function smokeRender({ registrations, t }) {
   }
   for (const { options, component } of registrations) {
     const extra = typeof options.inject === 'function' ? options.inject() : {}
-    const props = { t, sessionId: 's1', size: 20, active: false, useSessions: () => undefined, ...extra }
+    const props = {
+      t,
+      sessionId: 's1',
+      size: 20,
+      active: false,
+      useSessions: () => undefined,
+      useMenuOpenState: () => [false, () => {}],
+      ...extra,
+    }
     component(props) // initial render: useState returns initial state, effects ran inline
   }
   return face
@@ -131,7 +139,12 @@ test('client factory loads, applies, and registers exactly the ticket-01 slots',
   const env = loadClient()
   await env.entry.apply(env.ctx)
 
-  assert.deepEqual(env.injected.sort(), ['main', 'sidebar.panellist', 'sidebar.session.row.leading'])
+  assert.deepEqual(env.injected.sort(), [
+    'main',
+    'sidebar.panellist',
+    'sidebar.session.row.leading',
+    'sidebar.workspaces.session.menu.item',
+  ])
 
   const main = env.registrations.find((r) => r.options.name === 'main')
   assert.equal(main.options.key, 'notebook')
@@ -143,6 +156,10 @@ test('client factory loads, applies, and registers exactly the ticket-01 slots',
 
   const dot = env.registrations.find((r) => r.options.name === 'sidebar.session.row.leading')
   assert.equal(dot.options.id, 'notebook-dot')
+
+  const menuItem = env.registrations.find((r) => r.options.name === 'sidebar.workspaces.session.menu.item')
+  assert.equal(menuItem.options.id, 'notebook-open', 'session context menu deep link')
+  assert.equal(menuItem.options.locale, 'project-notebook')
 
   await smokeRender(env)
 })

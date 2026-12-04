@@ -63,6 +63,7 @@ window.__ModuleLoader__.load({
       'meta.updated': '更新于 {time} · 写者：{by}',
       'meta.by': '写者：{by}',
       'dot.aria': '记事本状态：{status}',
+      'menu.open': '打开项目记事本',
     }
 
     const en = {
@@ -103,6 +104,7 @@ window.__ModuleLoader__.load({
       'meta.updated': 'Updated {time} · by {by}',
       'meta.by': 'Written by {by}',
       'dot.aria': 'Notebook status: {status}',
+      'menu.open': 'Open project notebook',
     }
 
     // Real theme tokens only (dsh-client-ui-theme design-platform.css):
@@ -112,6 +114,28 @@ window.__ModuleLoader__.load({
       blocked: 'var(--dsw-alias-state-error-primary)',
       done: 'var(--dsw-alias-state-done-primary)',
       idle: 'var(--dsw-alias-label-tertiary)',
+    }
+
+    // Deep-link requests: the session context menu asks the panel to open
+    // pre-selected to one project. Factory scope because the menu item and
+    // the panel are separate slot occurrences sharing this module; a request
+    // made before the panel mounts is consumed by its projects effect.
+    let pendingProjectId = null
+    const projectRequestListeners = new Set()
+    const requestProject = (id) => {
+      pendingProjectId = id
+      for (const listener of [...projectRequestListeners]) {
+        try {
+          listener(id)
+        } catch {
+          // A listener's failure must not break the others.
+        }
+      }
+    }
+    const consumePendingProject = () => {
+      const id = pendingProjectId
+      pendingProjectId = null
+      return id
     }
 
     const COLORS = {
@@ -636,7 +660,11 @@ window.__ModuleLoader__.load({
           autoRetries.current = 0
           const projects = result.value ?? []
           let chosen
-          if (sessionId !== undefined) {
+          // A deep link (session context menu) outranks the default rule.
+          const pending = consumePendingProject()
+          if (pending !== null && projects.some((project) => project.id === pending)) {
+            chosen = pending
+          } else if (sessionId !== undefined) {
             const owned = await face.defaultProject(sessionId)
             if (!alive) return
             if (owned !== undefined && owned !== null && owned.ok === true && typeof owned.value === 'string') {
@@ -708,6 +736,19 @@ window.__ModuleLoader__.load({
         }
       }, [face, projectId, tick])
 
+      // Deep links that arrive while the panel is already open switch the
+      // selection live; ones that arrive earlier are consumed above.
+      React.useEffect(() => {
+        const listener = (id) => {
+          consumePendingProject()
+          setProjectId(id)
+        }
+        projectRequestListeners.add(listener)
+        return () => {
+          projectRequestListeners.delete(listener)
+        }
+      }, [])
+
       const refresh = React.useCallback(() => setTick((value) => value + 1), [])
       const toggle = React.useCallback((id, forceOpen) => {
         setExpanded((current) => {
@@ -766,6 +807,14 @@ window.__ModuleLoader__.load({
         )
       }
 
+      // The notebook belongs to a project, so the project's own name is the
+      // headline; the generic panel title is only the fallback.
+      const currentProject = projectsState.projects.find((project) => project.id === projectId)
+      const headerTitle =
+        currentProject !== undefined && currentProject.title !== ''
+          ? currentProject.title
+          : t('panel.title')
+
       return h('div', {
         style: {
           padding: '0 16px 24px',
@@ -782,7 +831,20 @@ window.__ModuleLoader__.load({
         h('div', {
           style: { display: 'flex', alignItems: 'center', gap: 12, paddingTop: 28, marginBottom: 24 },
         },
-          h('h2', { style: { margin: 0, fontSize: 20, lineHeight: '28px', fontWeight: 500, flexShrink: 0 } }, t('panel.title')),
+          h('h2', {
+            style: {
+              margin: 0,
+              fontSize: 20,
+              lineHeight: '28px',
+              fontWeight: 500,
+              flexShrink: 1,
+              minWidth: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            },
+            title: headerTitle,
+          }, headerTitle),
           projectsState.phase === 'ready' && projectsState.projects.length > 0
             ? h('label', {
                 style: { display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, fontSize: 12, color: COLORS.secondary },
@@ -816,6 +878,24 @@ window.__ModuleLoader__.load({
         ),
         body,
       )
+    }
+
+    /**
+     * Session context-menu entry: "open this session's project notebook".
+     * Follows the slot's documented contract: a role="menuitem" button that
+     * dismisses the shared menu through useMenuOpenState; the menu container
+     * styles menuitem buttons, so no inline styles here.
+     */
+    function NotebookMenuItem(props) {
+      const [, setMenuOpen] = props.useMenuOpenState()
+      return h('button', {
+        type: 'button',
+        role: 'menuitem',
+        onClick: () => {
+          setMenuOpen(false)
+          props.face.openPanelForProject(props.sessionId)
+        },
+      }, props.t('menu.open'))
     }
 
     /** Status dot injected into the session row's leading seat; click opens the notebook panel. */
@@ -1003,6 +1083,16 @@ window.__ModuleLoader__.load({
           },
           onReset: (listener) => ctx.on('connection/reset', listener),
           openPanel: () => ctx.layout.selectPanel(PANEL_ID),
+          // Deep link used by the session context menu: resolve the session's
+          // project, pre-select it in the panel, then open the panel.
+          openPanelForProject: (sessionId) => {
+            void Promise.resolve(face.defaultProject(sessionId)).then((result) => {
+              if (result?.ok === true && typeof result.value === 'string') {
+                requestProject(result.value)
+              }
+              ctx.layout.selectPanel(PANEL_ID)
+            })
+          },
         }
 
         // Slots register synchronously: the panel icon must never depend on
@@ -1013,6 +1103,8 @@ window.__ModuleLoader__.load({
           ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 40, locale: NS, label: () => t('panel') }, NotebookIcon))
         ctx.slots.inject('sidebar.session.row.leading', () =>
           ctx.slots.register({ name: 'sidebar.session.row.leading', id: 'notebook-dot', order: 10, locale: NS, inject: () => ({ face }) }, NotebookDot))
+        ctx.slots.inject('sidebar.workspaces.session.menu.item', () =>
+          ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'notebook-open', order: 100, locale: NS, inject: () => ({ face }) }, NotebookMenuItem))
 
         ctx.effect(async () => {
           try {
