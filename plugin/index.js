@@ -9,9 +9,10 @@
  */
 
 import { NotebookService } from './src/service.js'
+import { registerPromptConvention } from './src/prompt.js'
 import { notebookGetTool, notebookListTool, notebookUpdateTool } from './src/tools.js'
 
-export const inject = ['storageDomain', 'tools', 'sessions']
+export const inject = ['storageDomain', 'tools', 'sessions', 'systemPrompt']
 
 export function apply(ctx) {
   const service = new NotebookService(ctx)
@@ -27,4 +28,8 @@ export function apply(ctx) {
   ctx.tools.register(notebookGetTool(service))
   ctx.tools.register(notebookUpdateTool(service))
   ctx.tools.register(notebookListTool(service))
+
+  // ticket 09: the update convention belongs in every session's system
+  // prompt — tool descriptions alone proved too weak a channel.
+  registerPromptConvention(ctx)
 }

@@ -10,6 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { NotebookError, emptyRow, parseRow, validatePatch } from '../plugin/src/model.js'
+import { registerPromptConvention } from '../plugin/src/prompt.js'
 import { NOTEBOOK_DOMAIN_SPEC, NotebookService } from '../plugin/src/service.js'
 import { notebookGetTool, notebookListTool, notebookUpdateTool } from '../plugin/src/tools.js'
 
@@ -751,4 +752,33 @@ test('the owning agent reads human edits back through notebook_get', async () =>
   assert.equal(read.purpose, 'human override')
   assert.equal(read.next, 'verify with the owner')
   assert.equal(read.updatedBy, 'user', 'the agent sees the entry was human-written')
+})
+
+test('the update convention registers as a system prompt section, disposed with the plugin (ticket 09)', () => {
+  const registered = []
+  const disposers = []
+  const ctx = {
+    effect: (execute, _label) => {
+      const dispose = execute()
+      disposers.push(dispose)
+      return dispose
+    },
+    systemPrompt: {
+      section: (section) => {
+        registered.push(section)
+        return () => registered.splice(registered.indexOf(section), 1)
+      },
+    },
+  }
+
+  registerPromptConvention(ctx)
+
+  assert.equal(registered.length, 1, 'exactly one section lands in the system prompt')
+  assert.equal(registered[0].name, 'notebook:convention')
+  assert.match(registered[0].text, /no longer represents the conversation/, 'staleness trigger is stated')
+  assert.match(registered[0].text, /fold the still-relevant content of the old progress into background/, 'fusion protocol is stated')
+  assert.ok(Number.isFinite(registered[0].order), 'order must be finite (the service throws otherwise)')
+
+  disposers[0]()
+  assert.equal(registered.length, 0, 'the section disappears when the plugin unloads')
 })
