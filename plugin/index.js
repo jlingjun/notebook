@@ -15,6 +15,9 @@ export const inject = ['storageDomain', 'tools', 'sessions']
 
 export function apply(ctx) {
   const service = new NotebookService(ctx)
+  // ticket 07: session lifecycle events also wake the watch stream — sessions
+  // join, end, get deleted, archived or unarchived without any notebook write.
+  service.attachLifecycle()
 
   ctx.effect(() => ctx.reflect.provide('notebook', service), 'notebook: provide service')
   ctx.effect(() => async () => {

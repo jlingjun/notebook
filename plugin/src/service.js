@@ -178,14 +178,52 @@ export class NotebookService {
     return snapshot === undefined
   }
 
-  emitChanged(row) {
+  /**
+   * Archive flag (ticket 07): the workspace registry keeps a registry-global
+   * archived set. Independent of orphan — an archived session keeps its
+   * storage and may still be live; a deleted session is an orphan whether or
+   * not it was archived first.
+   */
+  archivedOf(sessionId) {
+    try {
+      return this.ctx.get('workspaceRegistry')?.archivedSessionIds?.includes(sessionId) ?? false
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Lifecycle refresh (ticket 07): notebook writes are not the only thing that
+   * changes the panel — sessions join the project, end, get deleted, archived
+   * or unarchived without any write. Each such event re-wakes the watchers so
+   * the view is recomputed (orphan/archived/membership all resolve at read
+   * time). Session events are scoped, so they need `{ global: true }` to fire
+   * outside the session's own carrier (pattern from dsh-api-session-controller).
+   * Registered through ctx.on, so cordis disposes the listeners on unload.
+   */
+  attachLifecycle() {
+    const wake = (sessionId) => this.emitChanged({ sessionId })
+    this.ctx.on?.('session/created', (session) => wake(session?.id), { global: true })
+    this.ctx.on?.('session/disposed', (session) => wake(session?.id), { global: true })
+    this.ctx.on?.('workspace/session-archived', (request) => wake(request?.sessionId))
+    this.ctx.on?.('workspace/session-unarchiving', (request) => wake(request?.sessionId))
+  }
+
+  /**
+   * @param info - `{ sessionId?, projectId? }`; writeRow passes the stored row,
+   *   lifecycle wakes pass just the session id.
+   */
+  emitChanged(info = {}) {
     this.revision += 1
     try {
-      this.ctx.emit(CHANGED_EVENT, { projectId: row.projectId === '' ? undefined : row.projectId, sessionId: row.sessionId })
+      this.ctx.emit(CHANGED_EVENT, {
+        projectId: typeof info.projectId === 'string' && info.projectId !== '' ? info.projectId : undefined,
+        sessionId: info.sessionId,
+      })
     } catch (error) {
       this.ctx.logger?.warn?.('notebook/changed listener threw', error)
     }
-    // Project membership is resolved dynamically, so a single write can affect
+    // Project membership is resolved dynamically, so a single change can affect
     // any watched project (a session can even move between projects). Wake all.
     for (const watcher of this.watchers) watcher.wake?.()
   }
@@ -227,7 +265,8 @@ export class NotebookService {
       // A session can linger in the workspace account after deletion: flag it
       // so the panel greys the row instead of presenting a live placeholder.
       const orphan = await this.orphanOf(sessionId)
-      items.push({ sessionId, entry: resolved?.row ?? null, inheritedFrom: resolved?.inheritedFrom ?? null, orphan })
+      const archived = this.archivedOf(sessionId)
+      items.push({ sessionId, entry: resolved?.row ?? null, inheritedFrom: resolved?.inheritedFrom ?? null, orphan, archived })
     }
     // Rows whose owning session is absent from the workspace account join the
     // view when live resolution still places them here (dynamic wins, Q8) —
@@ -238,9 +277,9 @@ export class NotebookService {
       if (seen.has(sessionId)) continue
       const live = await this.projectOf(sessionId)
       if (live === projectId) {
-        items.push({ sessionId, entry: row, inheritedFrom: null, orphan: false })
+        items.push({ sessionId, entry: row, inheritedFrom: null, orphan: false, archived: this.archivedOf(sessionId) })
       } else if (live === undefined && row.projectId === projectId && (await this.orphanOf(sessionId))) {
-        items.push({ sessionId, entry: row, inheritedFrom: null, orphan: true })
+        items.push({ sessionId, entry: row, inheritedFrom: null, orphan: true, archived: this.archivedOf(sessionId) })
       }
     }
     return { projectId, items }

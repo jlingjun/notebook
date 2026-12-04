@@ -32,8 +32,9 @@ function fakeTable() {
  * `workspaces` is a shorthand for a registry fake: array of
  * { id, title?, path?, sessionIds? } — list()/get()/resolveByPath() included.
  */
-function fakeCtx({ services = {}, workspaces, openFails } = {}) {
+function fakeCtx({ services = {}, workspaces, openFails, archivedIds } = {}) {
   const emitted = []
+  const listeners = {}
   const table = fakeTable()
   const allServices = { ...services }
   if (workspaces !== undefined && allServices.workspaceRegistry === undefined) {
@@ -47,13 +48,17 @@ function fakeCtx({ services = {}, workspaces, openFails } = {}) {
       list: () => list,
       get: (id) => list.find((workspace) => workspace.id === id),
       resolveByPath: async (path) => list.find((workspace) => workspace.path === path),
+      // Registry-global archived set (ticket 07), a plain getter in the real one.
+      archivedSessionIds: archivedIds ?? [],
     }
   }
   return {
     emitted,
+    listeners,
     table,
     get: (name) => allServices[name],
     emit: (...args) => { emitted.push(args) },
+    on: (event, callback) => { (listeners[event] ??= []).push(callback); return () => {} },
     storageDomain: {
       async open(spec) {
         if (openFails) throw new Error('open failed')
@@ -252,10 +257,10 @@ test('projectView lists every workspace session in order, entries or null placeh
   await service.writeRow('s2', { title: 'Beta work' }, 'agent')
 
   const viewA = await service.projectView('alpha')
-  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: (await service.getRow('s1')), inheritedFrom: null, orphan: false }])
+  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: (await service.getRow('s1')), inheritedFrom: null, orphan: false, archived: false }])
 
   const viewB = await service.projectView('beta')
-  assert.deepEqual(viewB.items, [{ sessionId: 's2', entry: (await service.getRow('s2')), inheritedFrom: null, orphan: false }],
+  assert.deepEqual(viewB.items, [{ sessionId: 's2', entry: (await service.getRow('s2')), inheritedFrom: null, orphan: false, archived: false }],
     'each project view contains only its own sessions (动态判定)')
 })
 
@@ -282,7 +287,7 @@ test('dynamic resolution beats the cached projectId on the row', async () => {
   await ctx.table.put('s2', { ...(await service.getRow('s2')), projectId: 'alpha' })
 
   const viewA = await service.projectView('alpha')
-  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: null, inheritedFrom: null, orphan: false }],
+  assert.deepEqual(viewA.items, [{ sessionId: 's1', entry: null, inheritedFrom: null, orphan: false, archived: false }],
     'alpha keeps only its own unwritten s1 placeholder; the moved entry does not leak back')
 
   const viewB = await service.projectView('beta')
@@ -544,7 +549,7 @@ test('watch yields the baseline view, then a fresh snapshot after each write', a
   const stream = service.watch('alpha')
   const baseline = await stream.next()
   assert.equal(baseline.done, false)
-  assert.deepEqual(baseline.value.items, [{ sessionId: 's1', entry: null, inheritedFrom: null, orphan: false }])
+  assert.deepEqual(baseline.value.items, [{ sessionId: 's1', entry: null, inheritedFrom: null, orphan: false, archived: false }])
 
   await service.writeRow('s1', { title: 'live' }, 'agent')
   const updated = await stream.next()
@@ -552,6 +557,77 @@ test('watch yields the baseline view, then a fresh snapshot after each write', a
 
   await stream.return()
   assert.equal(service.watchers.size, 0, 'disposing the stream unregisters the watcher')
+})
+
+test('session lifecycle events wake the watch stream without any notebook write (ticket 07)', async () => {
+  const ctx = fakeCtx({ workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1'] }] })
+  const service = new NotebookService(ctx, { now: fixedNow })
+  service.attachLifecycle()
+
+  const stream = service.watch('alpha')
+  const baseline = await stream.next()
+  assert.equal(baseline.done, false)
+  const revisionAfterBaseline = service.revision
+
+  // A new session joining the project raises session/created, not a write.
+  for (const callback of ctx.listeners['session/created'] ?? []) callback({ id: 's-new' })
+  const afterJoin = await stream.next()
+  assert.equal(afterJoin.done, false, 'session/created pushed a fresh frame')
+  assert.ok(service.revision > revisionAfterBaseline, 'the revision moved without a write')
+
+  // Archive, unarchive and disposal wake the stream the same way.
+  for (const callback of ctx.listeners['workspace/session-archived'] ?? []) callback({ sessionId: 's1' })
+  assert.equal((await stream.next()).done, false)
+  for (const callback of ctx.listeners['workspace/session-unarchiving'] ?? []) callback({ sessionId: 's1' })
+  assert.equal((await stream.next()).done, false)
+  for (const callback of ctx.listeners['session/disposed'] ?? []) callback({ id: 's1' })
+  assert.equal((await stream.next()).done, false)
+
+  // The host-internal event carries the session id for host-side listeners.
+  const last = ctx.emitted.at(-1)
+  assert.equal(last[0], 'notebook/changed')
+  assert.equal(last[1].sessionId, 's1')
+
+  await stream.return()
+  assert.equal(service.watchers.size, 0)
+})
+
+test('archived sessions are flagged in the view and the list tool, independent of orphan (ticket 07)', async () => {
+  const sessions = {
+    s1: { id: 's1', header: { cwd: 'D:/alpha' } },
+    s2: { id: 's2', header: { cwd: 'D:/alpha' } },
+  }
+  const ctx = fakeCtx({
+    archivedIds: ['s1'],
+    workspaces: [{ id: 'alpha', title: 'Alpha', path: 'D:/alpha', sessionIds: ['s1', 's2'] }],
+    services: {
+      sessions: { get: (id) => sessions[id] },
+      workingDirectory: { get: (session) => session.header.cwd },
+    },
+  })
+  const service = new NotebookService(ctx, { now: fixedNow })
+  await service.writeRow('s1', { title: 'archived one' }, 'agent')
+
+  const view = await service.projectView('alpha')
+  const archivedItem = view.items.find((item) => item.sessionId === 's1')
+  assert.equal(archivedItem?.archived, true)
+  assert.equal(archivedItem?.orphan, false, 'archived is not orphan: the session is still live')
+  assert.equal(view.items.find((item) => item.sessionId === 's2')?.archived, false)
+
+  const listed = await notebookListTool(service).execute({}, fakeExec('s1'))
+  assert.equal(listed.entries[0].archived, true)
+  assert.equal(listed.entries[0].orphan, false)
+
+  // An archived session that is then deleted carries both flags.
+  const fixture = orphanCtx()
+  fixture.ctx.get('workspaceRegistry').archivedSessionIds = ['s4']
+  const orphanService = new NotebookService(fixture.ctx, { now: fixedNow })
+  await orphanService.writeRow('s4', { title: 'gone' }, 'agent')
+  deleteSession(fixture, 's4')
+  const orphanView = await orphanService.projectView('ws-1')
+  const gone = orphanView.items.find((item) => item.sessionId === 's4')
+  assert.equal(gone?.orphan, true)
+  assert.equal(gone?.archived, true, 'archived-then-deleted keeps both flags')
 })
 
 test('watch ends when its signal aborts', async () => {

@@ -106,7 +106,7 @@ export function notebookListTool(service) {
       'List every Project Notebook entry in your project (the workspace of your current working directory), ' +
       'latest write first. Each entry carries its session id and title so you can match a session by name. ' +
       'Sessions that never wrote an entry are not included. Entries of deleted sessions stay included, ' +
-      'flagged orphan: true. Read-only.',
+      'flagged orphan: true; archived sessions are flagged archived: true. Read-only.',
     parameters: {
       type: 'object',
       properties: {
@@ -132,6 +132,8 @@ export function notebookListTool(service) {
                 // ticket 05: entries of deleted sessions stay readable,
                 // flagged so the agent knows the owning session is gone.
                 orphan: { type: 'boolean' },
+                // ticket 07: archived sessions keep their entries too.
+                archived: { type: 'boolean' },
               },
               additionalProperties: false,
             },
@@ -156,7 +158,7 @@ export function notebookListTool(service) {
       const view = await service.projectView(projectId)
       const entries = view.items
         .filter((item) => item.entry !== null && item.inheritedFrom === null)
-        .map((item) => ({ ...item.entry, orphan: item.orphan === true }))
+        .map((item) => ({ ...item.entry, orphan: item.orphan === true, archived: item.archived === true }))
         .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
       return { projectId, entries }
     },

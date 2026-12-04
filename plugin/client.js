@@ -48,6 +48,8 @@ window.__ModuleLoader__.load({
       'entry.inheritedNotice': '保存后将成为本会话自己的记录，不影响父会话。',
       'entry.orphan': '已删除',
       'entry.orphanHint': '所属会话已被删除，条目按设计保留。',
+      'entry.archived': '已归档',
+      'entry.archivedHint': '所属会话已归档。',
       'field.title': '标题',
       'field.status': '状态',
       'field.purpose': '目标',
@@ -89,6 +91,8 @@ window.__ModuleLoader__.load({
       'entry.inheritedNotice': 'Saving creates this session’s own entry; the parent is untouched.',
       'entry.orphan': 'Deleted',
       'entry.orphanHint': 'The owning session was deleted; the entry is kept by design.',
+      'entry.archived': 'Archived',
+      'entry.archivedHint': 'The owning session is archived.',
       'field.title': 'Title',
       'field.status': 'Status',
       'field.purpose': 'Purpose',
@@ -460,6 +464,7 @@ window.__ModuleLoader__.load({
     function EntryRow({ item, summary, inheritedFromTitle, t, face, expanded, onToggle }) {
       const entry = item.entry
       const orphan = item.orphan === true
+      const archived = item.archived === true
       const [editing, setEditing] = React.useState(false)
       const [saving, setSaving] = React.useState(false)
       const [saveError, setSaveError] = React.useState(null)
@@ -521,9 +526,9 @@ window.__ModuleLoader__.load({
             font: 'inherit',
             outline: rowHover.focused ? FOCUS_OUTLINE : 'none',
             outlineOffset: -2,
-            // ticket 05: orphan rows (deleted sessions) read greyed-out; the
-            // entry is still readable and editable underneath.
-            opacity: orphan ? 0.55 : 1,
+            // ticket 05/07: orphan rows (deleted sessions) and archived rows
+            // read greyed-out; the entry stays readable and editable.
+            opacity: orphan || archived ? 0.55 : 1,
           },
         },
           h(StatusDot, { status: orphan ? 'idle' : entry?.status ?? 'idle' }),
@@ -567,6 +572,21 @@ window.__ModuleLoader__.load({
                   flexShrink: 0,
                 },
               }, t('entry.orphan'))
+            : null,
+          // ticket 07: archived sessions get their own chip — independent of
+          // orphan, both may show together.
+          archived
+            ? h('span', {
+                title: t('entry.archivedHint'),
+                style: {
+                  fontSize: 11,
+                  padding: '0 6px',
+                  borderRadius: 10,
+                  border: `0.5px solid ${COLORS.border}`,
+                  color: COLORS.secondary,
+                  flexShrink: 0,
+                },
+              }, t('entry.archived'))
             : null,
           entry === null
             ? null
@@ -699,6 +719,20 @@ window.__ModuleLoader__.load({
         let handle
         let timer
         setView({ phase: 'loading', items: [] })
+        // ticket 07: workspace set changes (create/delete/rename) raise no
+        // host event, so the watch stream doubles as the trigger: every view
+        // frame also re-pulls the project list. A vanished current selection
+        // falls back to the first project.
+        const refreshProjects = async () => {
+          const result = await face.projects()
+          if (!alive || result === undefined || result === null || result.ok !== true) return
+          const projects = result.value ?? []
+          setProjectsState((current) => current.phase === 'ready' ? { phase: 'ready', projects } : current)
+          setProjectId((current) => {
+            if (current === undefined || projects.some((project) => project.id === current)) return current
+            return projects.length === 0 ? undefined : projects[0].id
+          })
+        }
         // Reconnect loop: transient drops retry with capped backoff so the
         // panel recovers on its own instead of dying at the first hiccup.
         const run = async () => {
@@ -712,6 +746,7 @@ window.__ModuleLoader__.load({
               for await (const frame of handle) {
                 if (!alive) return
                 setView({ phase: 'ready', items: frame?.items ?? [] })
+                refreshProjects()
               }
             } catch (error) {
               handle = undefined
@@ -815,68 +850,94 @@ window.__ModuleLoader__.load({
           ? currentProject.title
           : t('panel.title')
 
+      // The host's main-panel seat (.mainPanel in ui-layout) clips overflow
+      // and never scrolls: a panel that outgrows the viewport is cut off with
+      // no way to reach the rest (long session lists, expanded entries). The
+      // builtins' entry pages (TaskManagerPage) solve this with a fixed-height
+      // flex root that clips, one inner scroll viewport, and the centered
+      // content column inside the viewport so the scrollbar sits at the panel
+      // edge — mirrored here with inline styles (no CSS modules for plugins).
       return h('div', {
         style: {
-          padding: '0 16px 24px',
-          maxWidth: 640,
-          margin: '0 auto',
+          display: 'flex',
+          flexDirection: 'column',
+          height: '100%',
+          minHeight: 0,
+          overflow: 'hidden',
           fontSize: 14,
           lineHeight: 1.6,
           color: 'var(--dsw-alias-label-primary)',
           background: 'var(--dsw-alias-bg-base)',
-          minHeight: '100%',
-          boxSizing: 'border-box',
         },
       },
         h('div', {
-          style: { display: 'flex', alignItems: 'center', gap: 12, paddingTop: 28, marginBottom: 24 },
+          style: {
+            flex: 1,
+            minHeight: 0,
+            overflowY: 'auto',
+            overflowX: 'hidden',
+            scrollbarGutter: 'stable',
+          },
         },
-          h('h2', {
+          h('div', {
             style: {
-              margin: 0,
-              fontSize: 20,
-              lineHeight: '28px',
-              fontWeight: 500,
-              flexShrink: 1,
-              minWidth: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
+              padding: '0 16px 24px',
+              maxWidth: 640,
+              margin: '0 auto',
+              boxSizing: 'border-box',
             },
-            title: headerTitle,
-          }, headerTitle),
-          projectsState.phase === 'ready' && projectsState.projects.length > 0
-            ? h('label', {
-                style: { display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, fontSize: 12, color: COLORS.secondary },
-              },
-                t('panel.project'),
-                h('select', {
-                  value: projectId ?? '',
-                  onChange: (event) => {
-                    const value = event.target.value
-                    setProjectId(value === '' ? undefined : value)
-                  },
-                  style: {
-                    flex: 1,
-                    minWidth: 0,
-                    font: 'inherit',
-                    fontSize: 12,
-                    height: 28,
-                    padding: '0 8px',
-                    border: `0.5px solid ${COLORS.border}`,
-                    borderRadius: 8,
-                    background: 'var(--dsw-alias-bg-base)',
-                    color: 'inherit',
-                  },
+          },
+            h('div', {
+              style: { display: 'flex', alignItems: 'center', gap: 12, paddingTop: 28, marginBottom: 24 },
+            },
+              h('h2', {
+                style: {
+                  margin: 0,
+                  fontSize: 20,
+                  lineHeight: '28px',
+                  fontWeight: 500,
+                  flexShrink: 1,
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
                 },
-                  projectsState.projects.map((project) =>
-                    h('option', { key: project.id, value: project.id },
-                      project.title === '' ? project.id : project.title))),
-              )
-            : null,
-          h(GhostButton, { label: t('panel.refresh'), onClick: refresh }),
+                title: headerTitle,
+              }, headerTitle),
+              projectsState.phase === 'ready' && projectsState.projects.length > 0
+                ? h('label', {
+                    style: { display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, fontSize: 12, color: COLORS.secondary },
+                  },
+                    t('panel.project'),
+                    h('select', {
+                      value: projectId ?? '',
+                      onChange: (event) => {
+                        const value = event.target.value
+                        setProjectId(value === '' ? undefined : value)
+                      },
+                      style: {
+                        flex: 1,
+                        minWidth: 0,
+                        font: 'inherit',
+                        fontSize: 12,
+                        height: 28,
+                        padding: '0 8px',
+                        border: `0.5px solid ${COLORS.border}`,
+                        borderRadius: 8,
+                        background: 'var(--dsw-alias-bg-base)',
+                        color: 'inherit',
+                      },
+                    },
+                      projectsState.projects.map((project) =>
+                        h('option', { key: project.id, value: project.id },
+                          project.title === '' ? project.id : project.title))),
+                  )
+                : null,
+              h(GhostButton, { label: t('panel.refresh'), onClick: refresh }),
+            ),
+            body,
+          ),
         ),
-        body,
       )
     }
 
