@@ -968,22 +968,43 @@ window.__ModuleLoader__.load({
         // ctx.remote.notebook has proven unreliable through the dynamic-guard
         // proxy even after the namespace appears in the namespaces map; the
         // map handle and the direct service lookup reach the same service.
+        // TEMPORARY DIAGNOSTIC: log which access path wins (once per path)
+        // so we know which d369c64 mechanism actually fixed the panel.
+        const resolvedPaths = new Set()
+        const notePath = (path) => {
+          if (resolvedPaths.has(path)) return
+          resolvedPaths.add(path)
+          try {
+            console.info('[project-notebook] namespace resolved via ' + path)
+          } catch {
+            // Console is best-effort only.
+          }
+        }
         const namespace = () => {
           try {
             const viaProp = ctx.remote?.notebook
-            if (typeof viaProp === 'object' && viaProp !== null) return viaProp
+            if (typeof viaProp === 'object' && viaProp !== null) {
+              notePath('prop')
+              return viaProp
+            }
           } catch {
             // Fall through to the map handle.
           }
           try {
             const viaMap = ctx.remote?.namespaces?.get?.('notebook')?.service
-            if (typeof viaMap === 'object' && viaMap !== null) return viaMap
+            if (typeof viaMap === 'object' && viaMap !== null) {
+              notePath('map')
+              return viaMap
+            }
           } catch {
             // Fall through to the direct service lookup.
           }
           try {
             const viaGet = ctx.get?.('remote.notebook')
-            if (typeof viaGet === 'object' && viaGet !== null) return viaGet
+            if (typeof viaGet === 'object' && viaGet !== null) {
+              notePath('get')
+              return viaGet
+            }
           } catch {
             // All paths failed.
           }
