@@ -24,4 +24,60 @@ export function apply(ctx) {
   ctx.tools.register(notebookGetTool(service))
   ctx.tools.register(notebookUpdateTool(service))
   ctx.tools.register(notebookListTool(service))
+
+  // TEMPORARY DIAGNOSTIC (client icon missing): dump the client-modules
+  // composition and the loader rows that mention this package, so the
+  // no-icon failure can be attributed without browser access. Remove once
+  // the client half is confirmed live.
+  const dump = async (phase) => {
+    try {
+      const { writeFileSync, mkdirSync } = await import('node:fs')
+      const rows = []
+      try {
+        for (const entry of ctx.loader?.entries?.() ?? []) {
+          const name = entry.options?.name
+          if (typeof name === 'string' && /notebook|client-modules|web-app|better-sidebar/.test(name)) {
+            rows.push({ name, disabled: Boolean(entry.disabled), hasFiber: Boolean(entry.fiber) })
+          }
+        }
+      } catch (error) {
+        rows.push({ error: String(error) })
+      }
+      let clientModules
+      try {
+        const registry = ctx.get?.('clientModules')
+        if (registry === undefined || registry === null) {
+          clientModules = { present: false }
+        } else {
+          const graph = registry.graph?.()
+          clientModules = {
+            present: true,
+            myClientPath: registry.clientPath?.('@local/project-notebook') ?? null,
+            entries: (graph?.entries ?? []).map((row) => ({ id: row.id, rev: row.rev, immediately: row.immediately })),
+          }
+        }
+      } catch (error) {
+        clientModules = { error: String(error?.stack ?? error) }
+      }
+      mkdirSync('D:/workspace/notebook/.probe', { recursive: true })
+      writeFileSync(
+        'D:/workspace/notebook/.probe/diag.json',
+        JSON.stringify({ at: new Date().toISOString(), phase, loaderRows: rows, clientModules }, null, 2),
+      )
+    } catch {
+      // Diagnostics must never break activation.
+    }
+  }
+  try {
+    ctx.inject(['clientModules'], () => {
+      for (const delay of [500, 3000, 10000]) {
+        const timer = setTimeout(() => void dump(`${delay}ms`), delay)
+        ctx.on('dispose', () => clearTimeout(timer))
+      }
+    })
+  } catch {
+    // Older hosts without ctx.inject: still leave one best-effort dump.
+    const timer = setTimeout(() => void dump('no-inject'), 5000)
+    ctx.on('dispose', () => clearTimeout(timer))
+  }
 }
