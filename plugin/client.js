@@ -586,6 +586,14 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Flatten a RemoteResult error (or thrown value) into a readable line. */
+    function describeError(error) {
+      if (error === undefined || error === null) return ''
+      const parts = [error.code ?? error.name, error.message].filter(
+        (part) => typeof part === 'string' && part !== '')
+      return parts.length === 0 ? String(error) : parts.join(': ')
+    }
+
     /**
      * Main panel (project level): picker + the project's sessions with their
      * entries, kept live by the notebook/watch stream.
@@ -612,7 +620,7 @@ window.__ModuleLoader__.load({
           const result = await face.projects()
           if (!alive) return
           if (result === undefined || result === null || result.ok !== true) {
-            setProjectsState({ phase: 'error', projects: [] })
+            setProjectsState({ phase: 'error', projects: [], detail: describeError(result?.error) })
             return
           }
           const projects = result.value ?? []
@@ -631,8 +639,8 @@ window.__ModuleLoader__.load({
           setProjectId((current) =>
             current !== undefined && projects.some((project) => project.id === current) ? current : chosen)
         }
-        Promise.resolve(run()).catch(() => {
-          if (alive) setProjectsState({ phase: 'error', projects: [] })
+        Promise.resolve(run()).catch((error) => {
+          if (alive) setProjectsState({ phase: 'error', projects: [], detail: describeError(error) })
         })
         const disposeReset = face.onReset(() => setTick((value) => value + 1))
         return () => {
@@ -655,19 +663,22 @@ window.__ModuleLoader__.load({
         // panel recovers on its own instead of dying at the first hiccup.
         const run = async () => {
           let attempt = 0
+          let lastError
           while (alive) {
             try {
               handle = await face.watch(projectId)
               attempt = 0
+              lastError = undefined
               for await (const frame of handle) {
                 if (!alive) return
                 setView({ phase: 'ready', items: frame?.items ?? [] })
               }
-            } catch {
+            } catch (error) {
               handle = undefined
+              lastError = error
             }
             if (!alive) return
-            setView({ phase: 'error', items: [] })
+            setView({ phase: 'error', items: [], detail: describeError(lastError) })
             const delay = Math.min(1000 * 2 ** attempt, 15000)
             attempt += 1
             await new Promise((resolve) => {
@@ -675,8 +686,8 @@ window.__ModuleLoader__.load({
             })
           }
         }
-        Promise.resolve(run()).catch(() => {
-          if (alive) setView({ phase: 'error', items: [] })
+        Promise.resolve(run()).catch((error) => {
+          if (alive) setView({ phase: 'error', items: [], detail: describeError(error) })
         })
         return () => {
           alive = false
@@ -702,6 +713,9 @@ window.__ModuleLoader__.load({
       } else if (projectsState.phase === 'error') {
         body = h(NoticeBox, null,
           h('p', { style: { margin: '0 0 8px' } }, t('panel.error')),
+          projectsState.detail
+            ? h('p', { style: { margin: '0 0 8px', fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', wordBreak: 'break-all' } }, projectsState.detail)
+            : null,
           h(GhostButton, { label: t('panel.retry'), onClick: refresh }),
         )
       } else if (projectsState.projects.length === 0) {
@@ -711,6 +725,9 @@ window.__ModuleLoader__.load({
       } else if (view.phase === 'error') {
         body = h(NoticeBox, null,
           h('p', { style: { margin: '0 0 8px' } }, t('panel.error')),
+          view.detail
+            ? h('p', { style: { margin: '0 0 8px', fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', wordBreak: 'break-all' } }, view.detail)
+            : null,
           h(GhostButton, { label: t('panel.retry'), onClick: refresh }),
         )
       } else if (view.items.length === 0) {
@@ -853,8 +870,8 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(NS)
 
         // The remote namespace may be absent briefly (mount in flight) or
-        // permanently (mount failed): face calls degrade to `undefined`,
-        // which every component already maps into its loading/error state.
+        // permanently (mount failed): face calls degrade to a typed failure
+        // so the panel can show WHY instead of a bare "read failed".
         const namespace = () => {
           try {
             return ctx.remote.notebook ?? undefined
@@ -862,16 +879,23 @@ window.__ModuleLoader__.load({
             return undefined
           }
         }
+        const missingNamespace = () => ({
+          ok: false,
+          error: { code: 'notebook/namespace-missing', message: 'remote.notebook namespace is not mounted' },
+        })
 
         // A narrow face keeps components independent from the raw context and
         // names exactly which host capabilities this plugin uses.
         const face = {
-          load: (sessionId) => namespace()?.get(sessionId),
-          projects: () => namespace()?.projects(),
-          defaultProject: (sessionId) => namespace()?.default_project(sessionId),
-          view: (projectId) => namespace()?.view(projectId),
-          update: (sessionId, patch) => namespace()?.update(sessionId, patch),
-          watch: (projectId) => namespace()?.watch(projectId),
+          load: (sessionId) => namespace()?.get(sessionId) ?? missingNamespace(),
+          projects: () => namespace()?.projects() ?? missingNamespace(),
+          defaultProject: (sessionId) => namespace()?.default_project(sessionId) ?? missingNamespace(),
+          view: (projectId) => namespace()?.view(projectId) ?? missingNamespace(),
+          update: (sessionId, patch) => namespace()?.update(sessionId, patch) ?? missingNamespace(),
+          watch: (projectId) => {
+            const handle = namespace()?.watch(projectId)
+            return handle === undefined ? Promise.reject(missingNamespace().error) : handle
+          },
           onReset: (listener) => ctx.on('connection/reset', listener),
           openPanel: () => ctx.layout.selectPanel(PANEL_ID),
         }

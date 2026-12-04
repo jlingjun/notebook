@@ -59,10 +59,46 @@ export function apply(ctx) {
       } catch (error) {
         clientModules = { error: String(error?.stack ?? error) }
       }
+      // Probe the gateway's own SRC discovery (TS `private` is runtime-visible),
+      // so the remote-call failure can be pinned without a browser console.
+      const safe = (probe) => {
+        try {
+          const value = probe()
+          return value === undefined ? null : value
+        } catch (error) {
+          return { error: String(error?.stack ?? error) }
+        }
+      }
+      const gateway = safe(() => {
+        const gw = ctx.get?.('typertGateway')
+        if (gw === undefined || gw === null) return { present: false }
+        return {
+          present: true,
+          claimsGet: safe(() => gw.claimsEndpoint?.('notebook/get')),
+          claimsWatch: safe(() => gw.claimsEndpoint?.('notebook/watch')),
+          resolveGet: safe(() => {
+            const resolved = gw.resolveDescriptor?.('notebook', 'get', 'notebook/get')
+            return (
+              resolved && {
+                service: resolved.service,
+                wires: resolved.parameters?.map((param) => param.wire),
+              }
+            )
+          }),
+          reflectEntry: safe(() => {
+            const definition = (ctx.root ?? ctx).reflect?.props?.notebook
+            return definition && { type: definition.type }
+          }),
+          getReturnsMyInstance: safe(() => {
+            const root = ctx.root ?? ctx
+            return root.get?.('notebook') === service
+          }),
+        }
+      })
       mkdirSync('D:/workspace/notebook/.probe', { recursive: true })
       writeFileSync(
         'D:/workspace/notebook/.probe/diag.json',
-        JSON.stringify({ at: new Date().toISOString(), phase, loaderRows: rows, clientModules }, null, 2),
+        JSON.stringify({ at: new Date().toISOString(), phase, loaderRows: rows, clientModules, gateway }, null, 2),
       )
     } catch {
       // Diagnostics must never break activation.
