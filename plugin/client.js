@@ -36,12 +36,16 @@ window.__ModuleLoader__.load({
       'action.edit': '编辑',
       'action.write': '写一条',
       'action.save': '保存',
+      'action.saving': '保存中…',
       'action.cancel': '取消',
       'panel.saveError': '保存失败',
+      'panel.empty': '此项目还没有会话记录。',
       'entry.untitled': '未命名的会话',
       'entry.placeholder': '暂无总结',
       'entry.inherited': '继承自父会话',
+      'entry.inheritedNotice': '保存后将成为本会话自己的记录，不影响父会话。',
       'entry.orphan': '已删除',
+      'entry.orphanHint': '所属会话已被删除，条目按设计保留。',
       'field.title': '标题',
       'field.status': '状态',
       'field.purpose': '目标',
@@ -55,6 +59,7 @@ window.__ModuleLoader__.load({
       'writer.agent': '智能体',
       'writer.user': '用户',
       'meta.updated': '更新于 {time} · 写者：{by}',
+      'meta.by': '写者：{by}',
       'dot.aria': '记事本状态：{status}',
     }
 
@@ -71,12 +76,16 @@ window.__ModuleLoader__.load({
       'action.edit': 'Edit',
       'action.write': 'Write one',
       'action.save': 'Save',
+      'action.saving': 'Saving…',
       'action.cancel': 'Cancel',
       'panel.saveError': 'Save failed',
+      'panel.empty': 'No session entries in this project yet.',
       'entry.untitled': 'Untitled session',
       'entry.placeholder': 'No summary yet',
       'entry.inherited': 'Inherited from parent',
+      'entry.inheritedNotice': 'Saving creates this session’s own entry; the parent is untouched.',
       'entry.orphan': 'Deleted',
+      'entry.orphanHint': 'The owning session was deleted; the entry is kept by design.',
       'field.title': 'Title',
       'field.status': 'Status',
       'field.purpose': 'Purpose',
@@ -90,20 +99,95 @@ window.__ModuleLoader__.load({
       'writer.agent': 'Agent',
       'writer.user': 'User',
       'meta.updated': 'Updated {time} · by {by}',
+      'meta.by': 'Written by {by}',
       'dot.aria': 'Notebook status: {status}',
     }
 
+    // Real theme tokens only (dsh-client-ui-theme design-platform.css):
+    // success = green, done = violet, error = red, tertiary label = grey.
     const STATUS_COLORS = {
-      active: 'var(--dsw-alias-status-success, #2da44e)',
-      blocked: 'var(--dsw-alias-status-danger, #cf222e)',
-      done: 'var(--dsw-alias-status-info, #8250df)',
-      idle: 'var(--dsw-alias-content-tertiary, #8c959f)',
+      active: 'var(--dsw-alias-state-success-primary)',
+      blocked: 'var(--dsw-alias-state-error-primary)',
+      done: 'var(--dsw-alias-state-done-primary)',
+      idle: 'var(--dsw-alias-label-tertiary)',
     }
 
     const COLORS = {
-      secondary: 'var(--dsw-alias-content-secondary, #57606a)',
-      tertiary: 'var(--dsw-alias-content-tertiary, #8c959f)',
-      border: 'var(--dsw-alias-border-muted, #d0d7de)',
+      secondary: 'var(--dsw-alias-label-secondary)',
+      tertiary: 'var(--dsw-alias-label-tertiary)',
+      border: 'var(--dsw-alias-border-l3)',
+      accent: 'var(--dsw-alias-state-business-primary)',
+      error: 'var(--dsw-alias-state-error-primary)',
+    }
+
+    /**
+     * Inline styles cannot express :hover/:focus-visible, so interactive
+     * elements track both states and merge them in. This is the plugin-legal
+     * substitute for the builtins' CSS modules (no foreign imports allowed).
+     */
+    function useInteractive() {
+      const [hovered, setHovered] = React.useState(false)
+      const [focused, setFocused] = React.useState(false)
+      return {
+        hovered,
+        focused,
+        handlers: {
+          onMouseEnter: () => setHovered(true),
+          onMouseLeave: () => setHovered(false),
+          onFocus: () => setFocused(true),
+          onBlur: () => setFocused(false),
+        },
+      }
+    }
+
+    const FOCUS_OUTLINE =
+      '2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary))'
+
+    /** Secondary capsule button in the builtins' scale (0.5px hairline border). */
+    function GhostButton({ label, onClick, disabled, stopPropagation }) {
+      const { hovered, focused, handlers } = useInteractive()
+      return h('button', {
+        type: 'button',
+        disabled: disabled === true,
+        onClick: (event) => {
+          if (stopPropagation === true) event.stopPropagation()
+          onClick(event)
+        },
+        ...handlers,
+        style: {
+          height: 28,
+          fontSize: 12,
+          padding: '0 12px',
+          borderRadius: 14,
+          border: `0.5px solid ${COLORS.border}`,
+          background: hovered && disabled !== true ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
+          color: 'var(--dsw-alias-label-primary)',
+          cursor: disabled === true ? 'default' : 'pointer',
+          outline: focused ? FOCUS_OUTLINE : 'none',
+          outlineOffset: 2,
+          flexShrink: 0,
+        },
+      }, label)
+    }
+
+    /** Centered tertiary empty/loading line, matching the builtins' .empty pattern. */
+    function EmptyState({ text }) {
+      return h('p', {
+        style: { textAlign: 'center', padding: '48px 20px', margin: 0, fontSize: 14, color: COLORS.tertiary },
+      }, text)
+    }
+
+    /** Error notice box, matching the builtins' .notice pattern. */
+    function NoticeBox({ children }) {
+      return h('div', {
+        style: {
+          padding: '12px 14px',
+          borderRadius: 10,
+          background: 'var(--dsw-alias-bg-layer-1)',
+          fontSize: 13,
+          lineHeight: '20px',
+        },
+      }, children)
     }
 
     /**
@@ -251,12 +335,11 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Expanded entry detail: meta line plus the four content fields. */
+    /** Expanded entry detail: writer line plus the four content fields. */
     function EntryDetail({ entry, t }) {
-      const time = entry.updatedAt === '' ? '' : new Date(entry.updatedAt).toLocaleString()
       return h('div', { style: { padding: '2px 4px 12px 20px' } },
         h('div', { style: { fontSize: 12, color: COLORS.tertiary, marginBottom: 10 } },
-          t('meta.updated', { time, by: t(`writer.${entry.updatedBy}`) })),
+          t('meta.by', { by: t(`writer.${entry.updatedBy}`) })),
         h(EntryField, { label: t('field.purpose'), value: entry.purpose }),
         h(EntryField, { label: t('field.progress'), value: entry.progress }),
         h(EntryField, { label: t('field.blockers'), value: entry.blockers }),
@@ -285,44 +368,89 @@ window.__ModuleLoader__.load({
      * every field (including '' to clear); the host re-validates the patch
      * and stamps updatedBy 'user' itself.
      */
-    function EntryForm({ initial, t, onSave, onCancel, saving, error }) {
-      const [fields, setFields] = React.useState(initial)
-      const set = (key) => (event) => setFields({ ...fields, [key]: event.target.value })
-      const inputStyle = {
+    function FormField({ label, children }) {
+      return h('div', { style: { marginBottom: 10 } },
+        h('div', { style: { fontSize: 12, fontWeight: 600, color: COLORS.secondary, marginBottom: 4 } }, label),
+        children,
+      )
+    }
+
+    /** Text input/textarea with hover and focus border states. */
+    function FormInput({ kind, value, onChange }) {
+      const { hovered, focused, handlers } = useInteractive()
+      const style = {
         width: '100%',
         boxSizing: 'border-box',
         font: 'inherit',
         fontSize: 13,
-        padding: '4px 6px',
-        border: `1px solid ${COLORS.border}`,
-        borderRadius: 6,
-        background: 'var(--dsw-alias-bg-primary, transparent)',
+        padding: '6px 10px',
+        border: `0.5px solid ${focused ? COLORS.accent : hovered ? 'var(--dsw-alias-border-l2)' : COLORS.border}`,
+        borderRadius: 12,
+        background: 'var(--dsw-alias-bg-base)',
         color: 'inherit',
+        outline: 'none',
+        ...(kind === 'textarea' ? { resize: 'vertical' } : {}),
       }
+      return kind === 'input'
+        ? h('input', { type: 'text', value, onChange, ...handlers, style })
+        : h('textarea', { value, onChange, rows: 2, ...handlers, style })
+    }
+
+    function EntryForm({ initial, t, onSave, onCancel, saving, error, inherited }) {
+      const [fields, setFields] = React.useState(initial)
+      const set = (key) => (event) => setFields({ ...fields, [key]: event.target.value })
       return h('div', { style: { padding: '2px 4px 12px 20px' } },
-        h('div', { style: { marginBottom: 10 } },
-          h('div', { style: { fontSize: 12, fontWeight: 600, color: COLORS.secondary, marginBottom: 4 } },
-            t('field.status')),
-          h('select', { value: fields.status, onChange: set('status'), style: { ...inputStyle, width: 'auto' } },
+        // ticket 04: editing an inherited entry forks it into the child
+        // session — say so before the owner hits save.
+        inherited === true
+          ? h('p', { style: { fontSize: 12, color: COLORS.secondary, margin: '0 0 10px' } },
+              t('entry.inheritedNotice'))
+          : null,
+        h(FormField, { label: t('field.status') },
+          h('select', {
+            value: fields.status,
+            onChange: set('status'),
+            style: {
+              font: 'inherit',
+              fontSize: 13,
+              padding: '6px 10px',
+              border: `0.5px solid ${COLORS.border}`,
+              borderRadius: 12,
+              background: 'var(--dsw-alias-bg-base)',
+              color: 'inherit',
+            },
+          },
             ['active', 'blocked', 'done', 'idle'].map((status) =>
               h('option', { key: status, value: status }, t(`status.${status}`))),
           ),
         ),
         FORM_FIELDS.map(([key, kind]) =>
-          h('div', { key, style: { marginBottom: 10 } },
-            h('div', { style: { fontSize: 12, fontWeight: 600, color: COLORS.secondary, marginBottom: 4 } },
-              t(EDITABLE_FIELD_KEYS[key])),
-            kind === 'input'
-              ? h('input', { type: 'text', value: fields[key], onChange: set(key), style: inputStyle })
-              : h('textarea', { value: fields[key], onChange: set(key), rows: 2, style: { ...inputStyle, resize: 'vertical' } }),
+          h(FormField, { key, label: t(EDITABLE_FIELD_KEYS[key]) },
+            h(FormInput, { kind, value: fields[key], onChange: set(key) }),
           )),
         error === null
           ? null
-          : h('p', { style: { color: STATUS_COLORS.blocked, margin: '0 0 8px' } },
+          : h('p', { style: { color: COLORS.error, margin: '0 0 8px' } },
               `${t('panel.saveError')}: ${error}`),
         h('div', { style: { display: 'flex', gap: 8 } },
-          h('button', { type: 'button', disabled: saving, onClick: () => onSave(fields) }, t('action.save')),
-          h('button', { type: 'button', disabled: saving, onClick: onCancel }, t('action.cancel')),
+          h('button', {
+            type: 'button',
+            disabled: saving,
+            onClick: () => onSave(fields),
+            style: {
+              height: 28,
+              fontSize: 12,
+              padding: '0 12px',
+              border: 'none',
+              borderRadius: 14,
+              background: COLORS.accent,
+              color: 'var(--dsw-alias-label-on-color)',
+              cursor: saving ? 'default' : 'pointer',
+              opacity: saving ? 0.6 : 1,
+              flexShrink: 0,
+            },
+          }, saving ? t('action.saving') : t('action.save')),
+          h(GhostButton, { label: t('action.cancel'), onClick: onCancel, disabled: saving }),
         ),
       )
     }
@@ -370,23 +498,32 @@ window.__ModuleLoader__.load({
         }
       }
 
-      return h('div', { style: { borderBottom: `1px solid ${COLORS.border}` } },
+      const rowHover = useInteractive()
+      // Empty rows have nothing to expand: one click goes straight to the
+      // write form (no chevron, no duplicated placeholder).
+      const onRowClick = entry === null ? startEdit : () => onToggle()
+
+      return h('div', { style: { borderBottom: `0.5px solid ${COLORS.border}` } },
         h('button', {
           type: 'button',
-          onClick: () => onToggle(),
+          onClick: onRowClick,
           'aria-expanded': expanded,
+          ...rowHover.handlers,
           style: {
             display: 'flex',
             alignItems: 'center',
             gap: 8,
             width: '100%',
-            padding: '10px 4px',
-            background: 'none',
+            padding: '10px 8px',
+            background: rowHover.hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'none',
             border: 'none',
+            borderRadius: 12,
             cursor: 'pointer',
             textAlign: 'left',
             color: 'inherit',
             font: 'inherit',
+            outline: rowHover.focused ? FOCUS_OUTLINE : 'none',
+            outlineOffset: -2,
             // ticket 05: orphan rows (deleted sessions) read greyed-out; the
             // entry is still readable and editable underneath.
             opacity: orphan ? 0.55 : 1,
@@ -413,7 +550,7 @@ window.__ModuleLoader__.load({
                   fontSize: 11,
                   padding: '0 6px',
                   borderRadius: 10,
-                  border: `1px solid ${COLORS.border}`,
+                  border: `0.5px solid ${COLORS.border}`,
                   color: COLORS.secondary,
                   flexShrink: 0,
                 },
@@ -423,21 +560,24 @@ window.__ModuleLoader__.load({
           // keep their content, marked「已删除」.
           orphan
             ? h('span', {
+                title: t('entry.orphanHint'),
                 style: {
                   fontSize: 11,
                   padding: '0 6px',
                   borderRadius: 10,
-                  border: `1px solid ${COLORS.border}`,
+                  border: `0.5px solid ${COLORS.border}`,
                   color: COLORS.tertiary,
                   flexShrink: 0,
                 },
               }, t('entry.orphan'))
             : null,
           entry === null
-            ? h('span', { style: { fontSize: 12, color: COLORS.tertiary } }, t('entry.placeholder'))
-            : h('span', { style: { fontSize: 12, color: COLORS.tertiary } }, time),
-          h('span', { 'aria-hidden': true, style: { fontSize: 12, color: COLORS.tertiary } },
-            expanded ? '▾' : '▸'),
+            ? null
+            : h('span', { style: { fontSize: 12, color: COLORS.tertiary, flexShrink: 0 } }, time),
+          entry === null
+            ? null
+            : h('span', { 'aria-hidden': true, style: { fontSize: 12, color: COLORS.tertiary, flexShrink: 0 } },
+                expanded ? '▾' : '▸'),
         ),
         expanded
           ? editing
@@ -453,17 +593,21 @@ window.__ModuleLoader__.load({
                 t,
                 saving,
                 error: saveError,
+                inherited: item.inheritedFrom != null,
                 onSave: save,
                 onCancel: () => setEditing(false),
               })
-            : h('div', null,
+            : h('div', { style: orphan ? { opacity: 0.55 } : undefined },
                 entry === null
                   ? h('p', { style: { padding: '0 4px 0 20px', margin: '0 0 8px', color: COLORS.tertiary } },
                       t('entry.placeholder'))
                   : h(EntryDetail, { entry, t }),
                 h('div', { style: { padding: '0 4px 12px 20px' } },
-                  h('button', { type: 'button', onClick: startEdit },
-                    entry === null ? t('action.write') : t('action.edit'))),
+                  h(GhostButton, {
+                    label: entry === null ? t('action.write') : t('action.edit'),
+                    onClick: startEdit,
+                    stopPropagation: true,
+                  })),
               )
           : null,
       )
@@ -532,17 +676,30 @@ window.__ModuleLoader__.load({
         }
         let alive = true
         let handle
+        let timer
         setView({ phase: 'loading', items: [] })
+        // Reconnect loop: transient drops retry with capped backoff so the
+        // panel recovers on its own instead of dying at the first hiccup.
         const run = async () => {
-          try {
-            handle = await face.watch(projectId)
-            for await (const frame of handle) {
-              if (!alive) return
-              setView({ phase: 'ready', items: frame?.items ?? [] })
+          let attempt = 0
+          while (alive) {
+            try {
+              handle = await face.watch(projectId)
+              attempt = 0
+              for await (const frame of handle) {
+                if (!alive) return
+                setView({ phase: 'ready', items: frame?.items ?? [] })
+              }
+            } catch {
+              handle = undefined
             }
-            if (alive) setView({ phase: 'error', items: [] })
-          } catch {
-            if (alive) setView({ phase: 'error', items: [] })
+            if (!alive) return
+            setView({ phase: 'error', items: [] })
+            const delay = Math.min(1000 * 2 ** attempt, 15000)
+            attempt += 1
+            await new Promise((resolve) => {
+              timer = setTimeout(resolve, delay)
+            })
           }
         }
         Promise.resolve(run()).catch(() => {
@@ -550,6 +707,7 @@ window.__ModuleLoader__.load({
         })
         return () => {
           alive = false
+          if (timer !== undefined) clearTimeout(timer)
           handle?.dispose?.()
         }
       }, [face, projectId, tick])
@@ -567,21 +725,23 @@ window.__ModuleLoader__.load({
 
       let body
       if (projectsState.phase === 'loading') {
-        body = h('p', null, t('panel.loading'))
+        body = h(EmptyState, { text: t('panel.loading') })
       } else if (projectsState.phase === 'error') {
-        body = h('div', null,
-          h('p', null, t('panel.error')),
-          h('button', { type: 'button', onClick: refresh }, t('panel.retry')),
+        body = h(NoticeBox, null,
+          h('p', { style: { margin: '0 0 8px' } }, t('panel.error')),
+          h(GhostButton, { label: t('panel.retry'), onClick: refresh }),
         )
       } else if (projectsState.projects.length === 0) {
-        body = h('p', null, t('panel.noProjects'))
+        body = h(EmptyState, { text: t('panel.noProjects') })
       } else if (view.phase === 'loading' || view.phase === 'none') {
-        body = h('p', null, t('panel.loading'))
+        body = h(EmptyState, { text: t('panel.loading') })
       } else if (view.phase === 'error') {
-        body = h('div', null,
-          h('p', null, t('panel.error')),
-          h('button', { type: 'button', onClick: refresh }, t('panel.retry')),
+        body = h(NoticeBox, null,
+          h('p', { style: { margin: '0 0 8px' } }, t('panel.error')),
+          h(GhostButton, { label: t('panel.retry'), onClick: refresh }),
         )
+      } else if (view.items.length === 0) {
+        body = h(EmptyState, { text: t('panel.empty') })
       } else {
         body = h('div', null,
           view.items.map((item) =>
@@ -606,17 +766,21 @@ window.__ModuleLoader__.load({
 
       return h('div', {
         style: {
-          padding: 16,
+          padding: '0 16px 24px',
           maxWidth: 640,
           margin: '0 auto',
-          fontSize: 13,
-          color: 'var(--dsw-alias-content-primary, inherit)',
+          fontSize: 14,
+          lineHeight: 1.6,
+          color: 'var(--dsw-alias-label-primary)',
+          background: 'var(--dsw-alias-bg-base)',
+          minHeight: '100%',
+          boxSizing: 'border-box',
         },
       },
         h('div', {
-          style: { display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 },
+          style: { display: 'flex', alignItems: 'center', gap: 12, paddingTop: 28, marginBottom: 24 },
         },
-          h('h2', { style: { margin: 0, fontSize: 16, flexShrink: 0 } }, t('panel.title')),
+          h('h2', { style: { margin: 0, fontSize: 20, lineHeight: '28px', fontWeight: 500, flexShrink: 0 } }, t('panel.title')),
           projectsState.phase === 'ready' && projectsState.projects.length > 0
             ? h('label', {
                 style: { display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0, fontSize: 12, color: COLORS.secondary },
@@ -628,14 +792,25 @@ window.__ModuleLoader__.load({
                     const value = event.target.value
                     setProjectId(value === '' ? undefined : value)
                   },
-                  style: { flex: 1, minWidth: 0, font: 'inherit' },
+                  style: {
+                    flex: 1,
+                    minWidth: 0,
+                    font: 'inherit',
+                    fontSize: 12,
+                    height: 28,
+                    padding: '0 8px',
+                    border: `0.5px solid ${COLORS.border}`,
+                    borderRadius: 8,
+                    background: 'var(--dsw-alias-bg-base)',
+                    color: 'inherit',
+                  },
                 },
                   projectsState.projects.map((project) =>
                     h('option', { key: project.id, value: project.id },
                       project.title === '' ? project.id : project.title))),
               )
             : null,
-          h('button', { type: 'button', onClick: refresh, style: { flexShrink: 0 } }, t('panel.refresh')),
+          h(GhostButton, { label: t('panel.refresh'), onClick: refresh }),
         ),
         body,
       )
@@ -644,25 +819,49 @@ window.__ModuleLoader__.load({
     /** Status dot injected into the session row's leading seat; click opens the notebook panel. */
     function NotebookDot(props) {
       const [state] = useNotebookEntry(props.face, props.sessionId)
+      const dotHover = useInteractive()
       if (state.phase !== 'ready' || state.entry === null) return null
       const status = state.entry.status
+      const open = (event) => {
+        event.stopPropagation()
+        props.face.openPanel()
+      }
+      // 20px padded hit area around the 8px glyph; Enter/Space work too.
       return h('span', {
         role: 'button',
+        tabIndex: 0,
         title: props.t('dot.aria', { status: props.t(`status.${status}`) }),
-        onClick: (event) => {
-          event.stopPropagation()
-          props.face.openPanel()
+        onClick: open,
+        onKeyDown: (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            open(event)
+          }
         },
+        ...dotHover.handlers,
         style: {
-          display: 'inline-block',
-          width: 8,
-          height: 8,
-          borderRadius: '50%',
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 20,
+          height: 20,
           flexShrink: 0,
           cursor: 'pointer',
-          background: STATUS_COLORS[status] ?? STATUS_COLORS.idle,
+          borderRadius: '50%',
+          outline: dotHover.focused ? FOCUS_OUTLINE : 'none',
+          outlineOffset: 1,
         },
-      })
+      },
+        h('span', {
+          style: {
+            display: 'inline-block',
+            width: 8,
+            height: 8,
+            borderRadius: '50%',
+            background: STATUS_COLORS[status] ?? STATUS_COLORS.idle,
+          },
+        }),
+      )
     }
 
     function NotebookIcon({ size }) {

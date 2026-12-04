@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Project notebook",
+    "description": "Gives every session in a project a persistent status card — purpose, status, progress, blockers and next step — that agents write with the notebook_update tool and you read and edit in the Notebook panel in the sidebar. Forks show their parent's entry until they write their own; entries of deleted sessions are kept and marked deleted. No data leaves this machine; disabling the bundle hides the panel and tools without deleting stored entries.",
+    "detail": "docs/DETAIL.md"
+  }
+}
