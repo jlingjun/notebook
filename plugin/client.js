@@ -983,6 +983,45 @@ window.__ModuleLoader__.load({
 
         ctx.effect(async () => {
           try {
+            // TEMPORARY DIAGNOSTIC: trace the mount pipeline internals so the
+            // browser console shows the exact await that never settles.
+            const remote = ctx.remote
+            for (const name of ['mountContribution', 'installNamespace', 'createNamespace']) {
+              const original = remote?.[name]
+              if (typeof original === 'function' && !original.__notebookTraced) {
+                const traced = function (...args) {
+                  try {
+                    console.log('[project-notebook] trace enter', name)
+                  } catch {}
+                  const result = original.apply(this, args)
+                  if (result instanceof Promise) {
+                    result.then(
+                      () => {
+                        try {
+                          console.log('[project-notebook] trace exit', name)
+                        } catch {}
+                      },
+                      (error) => {
+                        try {
+                          console.log('[project-notebook] trace throw', name, String(error))
+                        } catch {}
+                      },
+                    )
+                  } else {
+                    try {
+                      console.log('[project-notebook] trace exit-sync', name)
+                    } catch {}
+                  }
+                  return result
+                }
+                traced.__notebookTraced = true
+                try {
+                  remote[name] = traced
+                } catch {
+                  // Tracing is best-effort; never break the mount over it.
+                }
+              }
+            }
             const unmount = await ctx.remote.$mount(NOTEBOOK_REMOTE)
             mountError = undefined
             return () => { if (typeof unmount === 'function') void unmount() }
