@@ -68,6 +68,8 @@ window.__ModuleLoader__.load({
       'meta.by': '写者：{by}',
       'dot.aria': '记事本状态：{status}',
       'menu.open': '打开项目记事本',
+      'row.openSession': '跳转到会话',
+      'row.openSessionUnavailable': '会话已删除或已归档，无法跳转。',
     }
 
     const en = {
@@ -113,6 +115,8 @@ window.__ModuleLoader__.load({
       'meta.by': 'Written by {by}',
       'dot.aria': 'Notebook status: {status}',
       'menu.open': 'Open project notebook',
+      'row.openSession': 'Open session',
+      'row.openSessionUnavailable': 'The session is deleted or archived.',
     }
 
     // Real theme tokens only (dsh-client-ui-theme design-platform.css):
@@ -124,26 +128,27 @@ window.__ModuleLoader__.load({
       idle: 'var(--dsw-alias-label-tertiary)',
     }
 
-    // Deep-link requests: the session context menu asks the panel to open
-    // pre-selected to one project. Factory scope because the menu item and
-    // the panel are separate slot occurrences sharing this module; a request
-    // made before the panel mounts is consumed by its projects effect.
-    let pendingProjectId = null
-    const projectRequestListeners = new Set()
-    const requestProject = (id) => {
-      pendingProjectId = id
-      for (const listener of [...projectRequestListeners]) {
+    // Deep-link requests: the session context menu and the status dot ask the
+    // panel to open pre-selected to one project AND to locate one session's
+    // row (ticket 10). Factory scope because the menu item, the dot, and the
+    // panel are separate slot occurrences sharing this module; a request made
+    // before the panel mounts is consumed by its projects effect.
+    let pendingDeepLink = null
+    const deepLinkListeners = new Set()
+    const requestDeepLink = (link) => {
+      pendingDeepLink = link
+      for (const listener of [...deepLinkListeners]) {
         try {
-          listener(id)
+          listener(link)
         } catch {
           // A listener's failure must not break the others.
         }
       }
     }
-    const consumePendingProject = () => {
-      const id = pendingProjectId
-      pendingProjectId = null
-      return id
+    const consumePendingDeepLink = () => {
+      const link = pendingDeepLink
+      pendingDeepLink = null
+      return link
     }
 
     const COLORS = {
@@ -471,7 +476,7 @@ window.__ModuleLoader__.load({
      * Sessions that never wrote an entry collapse to the placeholder text.
      * Every row offers the owner an inline edit form (ticket 03).
      */
-    function EntryRow({ item, summary, inheritedFromTitle, t, face, expanded, onToggle }) {
+    function EntryRow({ item, summary, inheritedFromTitle, t, face, expanded, onToggle, highlighted }) {
       const entry = item.entry
       const orphan = item.orphan === true
       const archived = item.archived === true
@@ -511,100 +516,176 @@ window.__ModuleLoader__.load({
       }
 
       const rowHover = useInteractive()
+      const jumpHover = useInteractive()
+      // ticket 11: deleted/archived sessions cannot be navigated to — the
+      // same gate as Schedules' linked-session button.
+      const jumpDisabled = orphan || archived
       // Empty rows have nothing to expand: one click goes straight to the
       // write form (no chevron, no duplicated placeholder).
       const onRowClick = entry === null ? startEdit : () => onToggle()
 
-      return h('div', { style: { borderBottom: `0.5px solid ${COLORS.border}` } },
-        h('button', {
-          type: 'button',
-          onClick: onRowClick,
-          'aria-expanded': expanded,
+      return h('div', {
+        // ticket 10: the panel's locate effect finds this row to scroll to.
+        'data-notebook-session': item.sessionId,
+        style: {
+          borderBottom: `0.5px solid ${COLORS.border}`,
+          borderRadius: 12,
+          // ticket 10: deep-link flash — a tinted accent wash that fades out
+          // when the highlight clears. The summary button paints 'none', so
+          // the row background shows through it.
+          background: highlighted
+            ? 'color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent)'
+            : 'transparent',
+          transition: 'background 0.6s ease',
+        },
+      },
+        // ticket 11: the summary line is a flex row — a wide toggle button
+        // (expand/collapse, or straight into the write form for empty rows)
+        // plus a sibling jump-to-session button. Buttons cannot nest inside
+        // buttons, so the row is a div carrying the hover/grey-out styling
+        // that used to live on the full-width button.
+        h('div', {
           ...rowHover.handlers,
           style: {
             display: 'flex',
             alignItems: 'center',
-            gap: 8,
-            width: '100%',
-            padding: '10px 8px',
+            gap: 4,
+            padding: '4px',
             background: rowHover.hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'none',
-            border: 'none',
             borderRadius: 12,
-            cursor: 'pointer',
-            textAlign: 'left',
-            color: 'inherit',
-            font: 'inherit',
-            outline: rowHover.focused ? FOCUS_OUTLINE : 'none',
-            outlineOffset: -2,
             // ticket 05/07: orphan rows (deleted sessions) and archived rows
             // read greyed-out; the entry stays readable and editable.
             opacity: orphan || archived ? 0.55 : 1,
           },
         },
-          h(StatusDot, { status: orphan ? 'idle' : entry?.status ?? 'idle' }),
-          h('span', {
+          h('button', {
+            type: 'button',
+            onClick: onRowClick,
+            'aria-expanded': expanded,
             style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
               flex: 1,
               minWidth: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              fontWeight: entry === null ? 400 : 600,
-              color: entry === null ? COLORS.secondary : 'inherit',
+              padding: '6px 4px',
+              background: 'none',
+              border: 'none',
+              borderRadius: 8,
+              cursor: 'pointer',
+              textAlign: 'left',
+              color: 'inherit',
+              font: 'inherit',
+              outline: rowHover.focused ? FOCUS_OUTLINE : 'none',
+              outlineOffset: -2,
             },
-          }, displayTitle),
-          // ticket 04: an inherited parent entry is marked so it reads
-          // differently from the session's own entry.
-          item.inheritedFrom != null
-            ? h('span', {
-                title: inheritedFromTitle ?? item.inheritedFrom,
-                style: {
-                  fontSize: 11,
-                  padding: '0 6px',
-                  borderRadius: 10,
-                  border: `0.5px solid ${COLORS.border}`,
-                  color: COLORS.secondary,
-                  flexShrink: 0,
-                },
-              }, t('entry.inherited'))
-            : null,
-          // ticket 05 (Q7): orphan entries — the owning session was deleted —
-          // keep their content, marked「已删除」.
-          orphan
-            ? h('span', {
-                title: t('entry.orphanHint'),
-                style: {
-                  fontSize: 11,
-                  padding: '0 6px',
-                  borderRadius: 10,
-                  border: `0.5px solid ${COLORS.border}`,
-                  color: COLORS.tertiary,
-                  flexShrink: 0,
-                },
-              }, t('entry.orphan'))
-            : null,
-          // ticket 07: archived sessions get their own chip — independent of
-          // orphan, both may show together.
-          archived
-            ? h('span', {
-                title: t('entry.archivedHint'),
-                style: {
-                  fontSize: 11,
-                  padding: '0 6px',
-                  borderRadius: 10,
-                  border: `0.5px solid ${COLORS.border}`,
-                  color: COLORS.secondary,
-                  flexShrink: 0,
-                },
-              }, t('entry.archived'))
-            : null,
-          entry === null
-            ? null
-            : h('span', { style: { fontSize: 12, color: COLORS.tertiary, flexShrink: 0 } }, time),
-          entry === null
-            ? null
-            : h('span', { 'aria-hidden': true, style: { fontSize: 12, color: COLORS.tertiary, flexShrink: 0 } },
-                expanded ? '▾' : '▸'),
+          },
+            h(StatusDot, { status: orphan ? 'idle' : entry?.status ?? 'idle' }),
+            h('span', {
+              style: {
+                flex: 1,
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                fontWeight: entry === null ? 400 : 600,
+                color: entry === null ? COLORS.secondary : 'inherit',
+              },
+            }, displayTitle),
+            // ticket 04: an inherited parent entry is marked so it reads
+            // differently from the session's own entry.
+            item.inheritedFrom != null
+              ? h('span', {
+                  title: inheritedFromTitle ?? item.inheritedFrom,
+                  style: {
+                    fontSize: 11,
+                    padding: '0 6px',
+                    borderRadius: 10,
+                    border: `0.5px solid ${COLORS.border}`,
+                    color: COLORS.secondary,
+                    flexShrink: 0,
+                  },
+                }, t('entry.inherited'))
+              : null,
+            // ticket 05 (Q7): orphan entries — the owning session was deleted —
+            // keep their content, marked「已删除」.
+            orphan
+              ? h('span', {
+                  title: t('entry.orphanHint'),
+                  style: {
+                    fontSize: 11,
+                    padding: '0 6px',
+                    borderRadius: 10,
+                    border: `0.5px solid ${COLORS.border}`,
+                    color: COLORS.tertiary,
+                    flexShrink: 0,
+                  },
+                }, t('entry.orphan'))
+              : null,
+            // ticket 07: archived sessions get their own chip — independent of
+            // orphan, both may show together.
+            archived
+              ? h('span', {
+                  title: t('entry.archivedHint'),
+                  style: {
+                    fontSize: 11,
+                    padding: '0 6px',
+                    borderRadius: 10,
+                    border: `0.5px solid ${COLORS.border}`,
+                    color: COLORS.secondary,
+                    flexShrink: 0,
+                  },
+                }, t('entry.archived'))
+              : null,
+            entry === null
+              ? null
+              : h('span', { style: { fontSize: 12, color: COLORS.tertiary, flexShrink: 0 } }, time),
+            entry === null
+              ? null
+              : h('span', { 'aria-hidden': true, style: { fontSize: 12, color: COLORS.tertiary, flexShrink: 0 } },
+                  expanded ? '▾' : '▸'),
+          ),
+          // ticket 11: jump back to the session's conversation — the reverse
+          // deep link of the status dot (ticket 10).
+          h('button', {
+            type: 'button',
+            disabled: jumpDisabled,
+            title: jumpDisabled ? t('row.openSessionUnavailable') : t('row.openSession'),
+            'aria-label': jumpDisabled ? t('row.openSessionUnavailable') : t('row.openSession'),
+            onClick: (event) => {
+              event.stopPropagation()
+              face.openSession(item.sessionId)
+            },
+            ...jumpHover.handlers,
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 26,
+              height: 26,
+              flexShrink: 0,
+              padding: 0,
+              border: 'none',
+              borderRadius: 8,
+              background: jumpHover.hovered && !jumpDisabled
+                ? 'var(--dsw-alias-interactive-bg-hover)'
+                : 'none',
+              color: jumpDisabled ? COLORS.tertiary : COLORS.secondary,
+              cursor: jumpDisabled ? 'default' : 'pointer',
+              opacity: jumpDisabled ? 0.5 : 1,
+              outline: jumpHover.focused ? FOCUS_OUTLINE : 'none',
+              outlineOffset: -2,
+            },
+          },
+            h('svg', { width: 14, height: 14, viewBox: '0 0 20 20', fill: 'none', 'aria-hidden': true },
+              h('path', {
+                d: 'M7 13 L13 7 M8.5 7 H13 V11.5',
+                stroke: 'currentColor',
+                strokeWidth: 1.5,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+              })),
+          ),
         ),
         expanded
           ? editing
@@ -666,6 +747,12 @@ window.__ModuleLoader__.load({
       const [projectId, setProjectId] = React.useState(undefined)
       const [view, setView] = React.useState({ phase: 'loading', items: [] })
       const [expanded, setExpanded] = React.useState(() => new Set())
+      // ticket 10: a deep link asks to locate one session's row. `locate` is
+      // a fresh object per request so clicking the same dot twice retriggers;
+      // `highlightId` marks the row for a short flash after the scroll.
+      const [locate, setLocate] = React.useState(null)
+      const [highlightId, setHighlightId] = React.useState(null)
+      const scrollRef = React.useRef(null)
 
       // Load the project list; default the picker to the active session's
       // workspace, falling back to the first project. A namespace that is
@@ -692,10 +779,12 @@ window.__ModuleLoader__.load({
           autoRetries.current = 0
           const projects = result.value ?? []
           let chosen
-          // A deep link (session context menu) outranks the default rule.
-          const pending = consumePendingProject()
-          if (pending !== null && projects.some((project) => project.id === pending)) {
-            chosen = pending
+          // A deep link (session context menu / status dot) outranks the
+          // default rule and also asks to locate one session's row.
+          const pending = consumePendingDeepLink()
+          if (pending !== null && projects.some((project) => project.id === pending.projectId)) {
+            chosen = pending.projectId
+            if (typeof pending.sessionId === 'string') setLocate({ projectId: pending.projectId, sessionId: pending.sessionId })
           } else if (sessionId !== undefined) {
             const owned = await face.defaultProject(sessionId)
             if (!alive) return
@@ -721,7 +810,10 @@ window.__ModuleLoader__.load({
         }
       }, [face, sessionId, tick])
 
-      // Subscribe to the selected project's live view.
+      // Subscribe to the selected project's live view. The view is stamped
+      // with the projectId its frames belong to so the locate effect can
+      // tell a stale view (previous project, still 'ready') apart from the
+      // fresh one it must wait for (ticket 10 cross-project fix).
       React.useEffect(() => {
         if (projectId === undefined) {
           setView({ phase: 'none', items: [] })
@@ -730,7 +822,7 @@ window.__ModuleLoader__.load({
         let alive = true
         let handle
         let timer
-        setView({ phase: 'loading', items: [] })
+        setView({ phase: 'loading', items: [], projectId })
         // ticket 07: workspace set changes (create/delete/rename) raise no
         // host event, so the watch stream doubles as the trigger: every view
         // frame also re-pulls the project list. A vanished current selection
@@ -757,7 +849,7 @@ window.__ModuleLoader__.load({
               lastError = undefined
               for await (const frame of handle) {
                 if (!alive) return
-                setView({ phase: 'ready', items: frame?.items ?? [] })
+                setView({ phase: 'ready', items: frame?.items ?? [], projectId })
                 refreshProjects()
               }
             } catch (error) {
@@ -786,15 +878,46 @@ window.__ModuleLoader__.load({
       // Deep links that arrive while the panel is already open switch the
       // selection live; ones that arrive earlier are consumed above.
       React.useEffect(() => {
-        const listener = (id) => {
-          consumePendingProject()
-          setProjectId(id)
+        const listener = (link) => {
+          consumePendingDeepLink()
+          setProjectId(link.projectId)
+          if (typeof link.sessionId === 'string') setLocate({ projectId: link.projectId, sessionId: link.sessionId })
         }
-        projectRequestListeners.add(listener)
+        deepLinkListeners.add(listener)
         return () => {
-          projectRequestListeners.delete(listener)
+          deepLinkListeners.delete(listener)
         }
       }, [])
+
+      // ticket 10: locate the deep-linked session's row. The watch stream is
+      // async — a project switch makes the view reload first — so wait until
+      // the view is ready AND its frames belong to the locate target's
+      // project (a stale 'ready' view from the previous project must not
+      // trigger the missing-row fallback), then force-expand the row, scroll
+      // it into view, and flash a highlight so the user can tell which row
+      // they came from. A session missing from its own project's view (write
+      // race) silently degrades to project selection only.
+      React.useEffect(() => {
+        if (locate === null || view.phase !== 'ready' || view.projectId !== locate.projectId) return undefined
+        const targetId = locate.sessionId
+        if (!view.items.some((item) => item.sessionId === targetId)) {
+          setLocate(null)
+          return undefined
+        }
+        setExpanded((current) => new Set(current).add(targetId))
+        setHighlightId(targetId)
+        setLocate(null)
+        // Expanding changes the layout above the row — scroll after the paint.
+        const scrollTimer = setTimeout(() => {
+          const row = scrollRef.current?.querySelector(`[data-notebook-session="${targetId}"]`)
+          row?.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+        }, 50)
+        const clearTimer = setTimeout(() => setHighlightId(null), 1800)
+        return () => {
+          clearTimeout(scrollTimer)
+          clearTimeout(clearTimer)
+        }
+      }, [locate, view])
 
       const refresh = React.useCallback(() => setTick((value) => value + 1), [])
       const toggle = React.useCallback((id, forceOpen) => {
@@ -850,6 +973,9 @@ window.__ModuleLoader__.load({
               face,
               expanded: expanded.has(item.sessionId),
               onToggle: (forceOpen) => toggle(item.sessionId, forceOpen),
+              // ticket 10: the deep-linked row flashes so the user can tell
+              // which entry the status dot belonged to.
+              highlighted: highlightId === item.sessionId,
             })),
         )
       }
@@ -883,6 +1009,7 @@ window.__ModuleLoader__.load({
         },
       },
         h('div', {
+          ref: scrollRef,
           style: {
             flex: 1,
             minHeight: 0,
@@ -925,6 +1052,9 @@ window.__ModuleLoader__.load({
                       value: projectId ?? '',
                       onChange: (event) => {
                         const value = event.target.value
+                        // A manual switch abandons any pending deep-link
+                        // locate — it must not fire later out of context.
+                        setLocate(null)
                         setProjectId(value === '' ? undefined : value)
                       },
                       style: {
@@ -966,7 +1096,7 @@ window.__ModuleLoader__.load({
         role: 'menuitem',
         onClick: () => {
           setMenuOpen(false)
-          props.face.openPanelForProject(props.sessionId)
+          props.face.openPanelForSession(props.sessionId)
         },
       }, props.t('menu.open'))
     }
@@ -979,7 +1109,9 @@ window.__ModuleLoader__.load({
       const status = state.entry.status
       const open = (event) => {
         event.stopPropagation()
-        props.face.openPanel()
+        // ticket 10: deep-link — the panel pre-selects this session's
+        // project, expands and scrolls to its row, and flashes it.
+        props.face.openPanelForSession(props.sessionId)
       }
       // 20px padded hit area around the 8px glyph; Enter/Space work too.
       return h('span', {
@@ -1029,7 +1161,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'layout'],
+      inject: ['slots', 'locale', 'remote', 'layout', 'uiWorkspace'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'project-notebook: locale')
         const t = ctx.locale.bind(NS)
@@ -1102,17 +1234,22 @@ window.__ModuleLoader__.load({
               : handle
           },
           onReset: (listener) => ctx.on('connection/reset', listener),
-          openPanel: () => ctx.layout.selectPanel(PANEL_ID),
-          // Deep link used by the session context menu: resolve the session's
-          // project, pre-select it in the panel, then open the panel.
-          openPanelForProject: (sessionId) => {
+          // Deep link used by the status dot and the session context menu
+          // (ticket 10): resolve the session's project, ask the panel to
+          // pre-select it and locate the session's row, then open the panel.
+          // The panel opens even when the project cannot be resolved.
+          openPanelForSession: (sessionId) => {
             void Promise.resolve(face.defaultProject(sessionId)).then((result) => {
               if (result?.ok === true && typeof result.value === 'string') {
-                requestProject(result.value)
+                requestDeepLink({ projectId: result.value, sessionId })
               }
               ctx.layout.selectPanel(PANEL_ID)
             })
           },
+          // ticket 11: navigate back to the session's conversation — the
+          // reverse direction of the status-dot deep link. Replaces the main
+          // view, so the notebook panel unmounts (ui-workspace semantics).
+          openSession: (sessionId) => ctx.uiWorkspace.openSession(sessionId),
         }
 
         // Slots register synchronously: the panel icon must never depend on

@@ -29,7 +29,10 @@ function fakeReact() {
 }
 
 /** Load client.js with a faked module table; returns the plugin entry. */
-function loadClient({ load = async () => ({ ok: true, value: null }) } = {}) {
+function loadClient({
+  load = async () => ({ ok: true, value: null }),
+  defaultProject = async () => ({ ok: true, value: null }),
+} = {}) {
   const registrations = []
   const mounted = []
   const injected = []
@@ -64,7 +67,7 @@ function loadClient({ load = async () => ({ ok: true, value: null }) } = {}) {
       notebook: {
         get: load,
         projects: async () => ({ ok: true, value: [] }),
-        default_project: async () => ({ ok: true, value: null }),
+        default_project: defaultProject,
         view: async () => ({ ok: true, value: { projectId: 'alpha', items: [] } }),
         update: async () => ({ ok: true, value: null }),
         watch: async () => (async function* () { yield { projectId: 'alpha', items: [] } })(),
@@ -78,6 +81,7 @@ function loadClient({ load = async () => ({ ok: true, value: null }) } = {}) {
       },
     },
     layout: { selectPanel: (id) => { ctx.__selected = id } },
+    uiWorkspace: { openSession: (id) => { (ctx.__openedSessions ??= []).push(id) } },
     on: (event, listener) => {
       const list = listeners.get(event) ?? []
       list.push(listener)
@@ -103,7 +107,7 @@ function loadClient({ load = async () => ({ ok: true, value: null }) } = {}) {
   run({ __ModuleLoader__: moduleLoader })
 
   assert.ok(captured, 'factory was captured')
-  assert.deepEqual(captured.inject, ['slots', 'locale', 'remote', 'layout'])
+  assert.deepEqual(captured.inject, ['slots', 'locale', 'remote', 'layout', 'uiWorkspace'])
   return { entry: captured, ctx, registrations, mounted, injected, cleanups, listeners, t }
 }
 
@@ -117,7 +121,7 @@ async function smokeRender({ registrations, t }) {
     update: async () => ({ ok: true, value: { sessionId: 's1' } }),
     watch: async () => (async function* () { yield { projectId: 'alpha', items: [] } })(),
     onReset: () => () => {},
-    openPanel: () => {},
+    openPanelForSession: () => {},
   }
   for (const { options, component } of registrations) {
     const extra = typeof options.inject === 'function' ? options.inject() : {}
@@ -255,4 +259,59 @@ test('the dot fetches through face.load with the owner session id', async () => 
   const face = dot.options.inject().face
   face.load('s1')
   assert.ok(true, 'face.load is callable')
+})
+
+// ticket 10: the status dot and the context menu deep-link through
+// face.openPanelForSession — resolve the session's project, then select the
+// notebook panel. (The panel-side locate behavior — expand, scroll, flash —
+// needs a real React renderer, which this harness is not; it is verified
+// manually per the spec's testing decisions.)
+test('openPanelForSession resolves the session project, then selects the panel', async () => {
+  const seen = []
+  const env = loadClient({
+    defaultProject: async (sessionId) => {
+      seen.push(sessionId)
+      return { ok: true, value: 'alpha' }
+    },
+  })
+  await env.entry.apply(env.ctx)
+  const { face } = env.registrations
+    .find((r) => r.options.name === 'sidebar.session.row.leading')
+    .options.inject()
+
+  assert.equal(typeof face.openPanelForSession, 'function')
+  face.openPanelForSession('s1')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  assert.deepEqual(seen, ['s1'], 'project resolved for the clicked session')
+  assert.equal(env.ctx.__selected, 'notebook', 'panel selected after project resolution')
+})
+
+test('openPanelForSession still selects the panel when the project cannot be resolved', async () => {
+  const env = loadClient({
+    defaultProject: async () => ({ ok: false, error: { code: 'notebook/test', message: 'nope' } }),
+  })
+  await env.entry.apply(env.ctx)
+  const { face } = env.registrations
+    .find((r) => r.options.name === 'sidebar.workspaces.session.menu.item')
+    .options.inject()
+
+  face.openPanelForSession('s1')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  assert.equal(env.ctx.__selected, 'notebook', 'the panel must open even without a deep link')
+})
+
+// ticket 11: the row's jump button is the reverse deep link — it must reach
+// uiWorkspace.openSession with the row's session id.
+test('face.openSession navigates to the session conversation', async () => {
+  const env = loadClient()
+  await env.entry.apply(env.ctx)
+  const { face } = env.registrations
+    .find((r) => r.options.name === 'sidebar.session.row.leading')
+    .options.inject()
+
+  assert.equal(typeof face.openSession, 'function')
+  face.openSession('s1')
+  assert.deepEqual(env.ctx.__openedSessions, ['s1'])
 })
