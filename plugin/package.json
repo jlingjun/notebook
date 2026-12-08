@@ -1,7 +1,22 @@
 {
-  "name": "@local/project-notebook",
+  "name": "notebook-for-dsh",
   "version": "0.1.0",
-  "private": true,
+  "description": "Project-wide notebook panel for DeepSeek Harness: every session gets a persistent status card (purpose, status, progress, blockers, next) that agents write and humans read and edit.",
+  "license": "MIT",
+  "author": "jlingjun",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jlingjun/notebook.git",
+    "directory": "plugin"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "notebook",
+    "session",
+    "project"
+  ],
   "type": "module",
   "exports": {
     ".": "./index.js",

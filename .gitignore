@@ -15,6 +15,7 @@ dist/
 build/
 out/
 *.tsbuildinfo
+*.tgz
 
 # --- 日志与缓存 ---
 *.log
